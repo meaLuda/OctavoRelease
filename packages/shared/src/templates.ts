@@ -7,7 +7,8 @@
  * callout.
  */
 
-export const TEMPLATE_VARS = ['text', 'page', 'label', 'link', 'color', 'book', 'author', 'note', 'date', 'citekey'] as const
+/** `link` is labelled with the quote (Copy as) or ↗ (exports); `link_arrow` is always labelled ↗, for a template that shows the quote itself. */
+export const TEMPLATE_VARS = ['text', 'page', 'label', 'link', 'link_arrow', 'color', 'book', 'author', 'note', 'date', 'citekey'] as const
 export type TemplateVar = typeof TEMPLATE_VARS[number]
 export type TemplateVars = Partial<Record<string, string | number | undefined | null>>
 

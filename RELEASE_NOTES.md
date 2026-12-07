@@ -1,3 +1,4 @@
-Octavo Reader 1.1.4
+Octavo Reader 1.1.5
 
-Code clean-up ahead of the Obsidian community directory review. Reading, highlights and sync work the same as in 1.1.3.
+New
+- {{link_arrow}} in Copy as and Export highlights templates: a link back to the passage labelled ↗, for templates that already show the quote. For example, {{text}} {{link_arrow}} gives the passage followed by a small ↗ link (#2).

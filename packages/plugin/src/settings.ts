@@ -114,7 +114,7 @@ export interface OctavoSettings {
   cloudPrompts: boolean
   /** Hints already shown, as `kind:<book id>` (each shows at most once per book). */
   promptsSeen: string[]
-  /** "Copy as…" templates ({{text}} {{page}} {{label}} {{link}} {{color}} {{book}} {{author}} {{note}} {{date}} {{citekey}}). */
+  /** "Copy as…" templates ({{text}} {{page}} {{label}} {{link}} {{link_arrow}} {{color}} {{book}} {{author}} {{note}} {{date}} {{citekey}}). */
   copyTemplates: Record<CopyFormat, string>
   /** "Export highlights to note": folder, note template (rendered once) and per-highlight template. */
   exportFolder: string

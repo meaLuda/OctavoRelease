@@ -39,7 +39,7 @@ export const DEFAULT_EXPORT_HIGHLIGHT_TEMPLATE = [
 
 export interface ExportHighlight {
   highlight: Highlight
-  /** deep link back into the book (EPUB CFI link or PDF page + selection link) */
+  /** deep link back into the book (EPUB CFI link or PDF page + selection link), labelled ↗ */
   link: string
 }
 
@@ -107,6 +107,7 @@ function highlightVars(x: ExportHighlight, base: TemplateVars): TemplateVars {
     label: h.label ?? '',
     page: h.anchor.pdf?.page ?? pageFromLabel(h.label) ?? '',
     link: x.link,
+    link_arrow: x.link,
     date: localDay(h.created),
   }
 }

@@ -227,3 +227,10 @@ describe('literature note templates', () => {
     expect(note).toMatch(/^---\ntitle: "Dune: Messiah"\n/)
   })
 })
+
+describe('link_arrow', () => {
+  it('exports a highlight as the quote followed by a ↗ link', () => {
+    const block = renderHighlightsBlock({ ...pdfInput(), highlightTemplate: '{{text}} {{link_arrow}}' })
+    expect(block).toContain('second [[Deep Work.pdf#page=40&selection=2,0,2,4&color=green|↗]]')
+  })
+})

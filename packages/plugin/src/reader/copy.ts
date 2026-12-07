@@ -29,12 +29,14 @@ export function copyVars(plugin: OctavoPlugin, src: CopySource): TemplateVars {
   const props = src.note ? plugin.library.getProps(src.note) : {}
   const author = Array.isArray(props.author) ? props.author.join(', ') : props.author
   // written from the vault root: the copy is pasted into some other note, and a path relative to the book note would break there
-  const link = plugin.app.fileManager.generateMarkdownLink(src.book, '', src.subpath, shorten(src.text)).replace(/^!/, '')
+  const linkWith = (label: string) => plugin.app.fileManager.generateMarkdownLink(src.book, '', src.subpath, label).replace(/^!/, '')
+  const link = linkWith(shorten(src.text))
   return {
     text: src.text.trim(),
     page: src.page ?? '',
     label: src.label ?? '',
     link,
+    link_arrow: linkWith('↗'),
     color: src.color ?? plugin.settings.defaultColor,
     book: propText(props.title ?? src.title),
     author: author ? propText(author) : '',
