@@ -61,7 +61,9 @@ describe('offline dictionary', () => {
     let e = remember({}, 'Word', 'a definition', 1)
     expect(e.word.d).toBe('a definition')
     expect(remember(e, 'x', '   ')).toBe(e)
-    for (let i = 0; i < DICT_MAX + 5; i++) e = remember(e, `w${i}`, 'd', 10 + i)
+    // fill to the cap directly: copying a 4,000 word cache 4,000 times only slows the test, real lookups add one word
+    for (let i = 0; i < DICT_MAX - 1; i++) e[`w${i}`] = { d: 'd', at: 10 + i }
+    for (let i = DICT_MAX - 1; i < DICT_MAX + 5; i++) e = remember(e, `w${i}`, 'd', 10 + i)
     expect(Object.keys(e)).toHaveLength(DICT_MAX)
     expect(e.word).toBeUndefined()
   })
