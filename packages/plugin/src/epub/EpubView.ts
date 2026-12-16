@@ -11,7 +11,7 @@ import type OctavoPlugin from '../main'
 import { BOOK_EXTENSIONS, type Backlink } from '../library/BookLibrary'
 import { ReaderChrome, SelectionPopover, SidePanel, el, tagFilterChips, cardTags, type PanelTab } from '../reader/ui'
 import { renderAppearance, resolveLook, forBook, lineWidthPx } from '../reader/appearance'
-import { AwakeKeeper, Dimmer, Ruler, mergeTextLines, textRects } from '../reader/comfort'
+import { AwakeKeeper, Dimmer, Ruler, mergeTextLines, textRects, type TextRect } from '../reader/comfort'
 import { ReadingClock } from '../reader/readingClock'
 import { FootnotePopup } from '../reader/footnotes'
 import { Peek } from '../reader/peek'
@@ -27,6 +27,7 @@ import { TextPromptModal, TagPromptModal } from '../reader/modals'
 import { filterByTags } from '../reader/tags'
 import { maybeCloudPrompt } from '../reader/cloudPrompt'
 import { showCopyMenu, type CopySource } from '../reader/copy'
+import { readerMargins, safeAreaInsets } from '../reader/safeArea'
 
 export const EPUB_VIEW = 'octavo-epub'
 
@@ -128,6 +129,11 @@ export class EpubView extends FileView {
     this.registerEvent(this.app.workspace.on('css-change', () => this.applyLook()))
     // night light warms gradually from 19:00 to 21:00 (and fades 06:00 to 07:00): follow the clock while reading
     this.registerInterval(window.setInterval(() => { if (this.plugin.settings.nightLight) this.applyLook() }, 10 * 60_000))
+    // turning a phone moves the notch and the home indicator: the margins follow (only changed values are written)
+    let resizeTimer = 0
+    const ro = new ResizeObserver(() => { window.clearTimeout(resizeTimer); resizeTimer = window.setTimeout(() => this.applyLook(), 150) })
+    ro.observe(this.root)
+    this.register(() => { ro.disconnect(); window.clearTimeout(resizeTimer) })
     this.registerEvent(this.app.workspace.on('active-leaf-change', l => { if (l !== this.leaf) this.containerEl.doc.body.removeClass('octavo-immersive') }))
     this.registerEvent(this.app.metadataCache.on('resolved', () => this.refreshBacklinks()))
     this.registerEvent(this.app.vault.on('modify', f => { if (f === this.note) void this.reloadHighlightsFromNote() }))
@@ -276,8 +282,11 @@ export class EpubView extends FileView {
 
   /** Lines of text on screen now (for the reading ruler), across the visible section frames. */
   private textLines() {
-    const view = this.root.getBoundingClientRect()
-    const rects: Array<{ top: number; bottom: number }> = []
+    const root = this.root.getBoundingClientRect()
+    // the paginator shows only its container: the next page's text sits beside it, hidden, and must not count as a column
+    const clip = this.foliate?.renderer?.shadowRoot?.querySelector('#container')?.getBoundingClientRect()
+    const view = clip?.width ? new DOMRect(clip.left, root.top, clip.width, root.height) : root
+    const rects: TextRect[] = []
     for (const c of this.foliate?.renderer?.getContents?.() ?? []) {
       const fr = c.doc?.defaultView?.frameElement?.getBoundingClientRect()
       if (fr && c.doc.body) rects.push(...textRects(c.doc.body, view, fr.left, fr.top))
@@ -372,9 +381,12 @@ export class EpubView extends FileView {
     attr('max-inline-size', `${lineWidthPx(s.lineWidth, look.typo.fontSize)}px`)
     attr('max-column-count', String(look.typo.maxColumns))
     const narrow = this.root.clientWidth < 520
-    const m = `${narrow ? Math.min(look.typo.margin, 22) : look.typo.margin}px`
-    attr('margin-left', m); attr('margin-right', m)
-    attr('margin-top', narrow ? '36px' : '44px'); attr('margin-bottom', narrow ? '40px' : '44px')
+    const mg = readerMargins({
+      narrow, side: narrow ? Math.min(look.typo.margin, 22) : look.typo.margin,
+      safe: safeAreaInsets(this.containerEl.doc), rootTop: this.root.getBoundingClientRect().top, footer: this.chrome.footer.offsetHeight,
+    })
+    attr('margin-left', `${mg.left}px`); attr('margin-right', `${mg.right}px`)
+    attr('margin-top', `${mg.top}px`); attr('margin-bottom', `${mg.bottom}px`)
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     // Slide = GPU transform of the page strip (steady ~9 ms frames in our benchmarks);
     // only Curl uses the View-Transitions snapshot path, which can hitch at turn start.
@@ -412,7 +424,7 @@ export class EpubView extends FileView {
     doc.addEventListener('mousemove', (e: MouseEvent) => {
       // The book lives in an iframe: tell the reader bar where the pointer is, in window coordinates.
       const fr = doc.defaultView?.frameElement?.getBoundingClientRect()
-      if (fr) { this.chrome.pointerAt(fr.left + e.clientX, fr.top + e.clientY); this.ruler.pointerAt(fr.top + e.clientY) }
+      if (fr) { this.chrome.pointerAt(fr.left + e.clientX, fr.top + e.clientY); this.ruler.pointerAt(fr.left + e.clientX, fr.top + e.clientY) }
       const t = performance.now()
       if (t - hoverAt < 250) return
       hoverAt = t
@@ -959,7 +971,7 @@ export class EpubView extends FileView {
       window.setTimeout(() => {
         const fr = range.startContainer.ownerDocument?.defaultView?.frameElement?.getBoundingClientRect()
         const r = range.getBoundingClientRect()
-        if (fr && r.height) this.ruler.follow(fr.top + r.top, fr.top + r.bottom)
+        if (fr && r.height) this.ruler.follow(fr.top + r.top, fr.top + r.bottom, fr.left + (r.left + r.right) / 2)
       }, 80)
     }
     await this.foliate!.initTTS('word', undefined, highlight)

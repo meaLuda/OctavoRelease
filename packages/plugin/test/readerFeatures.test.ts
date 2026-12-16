@@ -172,6 +172,20 @@ describe('reading ruler lines', () => {
     const lines = mergeTextLines(rects, 80, 600)
     expect(lines).toEqual([{ top: 90, bottom: 99.5 }, { top: 100, bottom: 120 }, { top: 128, bottom: 150 }, { top: 156, bottom: 176 }])
   })
+  it('two columns side by side get lines of their own, left column first; a title across both keeps one column', async () => {
+    const { mergeTextLines } = await import('../src/reader/comfort')
+    const line = (top: number, left: number, right: number) => ({ top, bottom: top + 20, left, right })
+    // two pages of a spread: 100..500 and 560..960, words with small gaps inside a line
+    const spread = [line(100, 100, 300), line(100, 306, 500), line(128, 100, 498), line(102, 560, 960), line(130, 560, 900), line(158, 560, 700)]
+    expect(mergeTextLines(spread, 80, 600)).toEqual([
+      { top: 100, bottom: 120, col: 0, left: 100, right: 500 }, { top: 128, bottom: 148, col: 0, left: 100, right: 500 },
+      { top: 102, bottom: 122, col: 1, left: 560, right: 960 }, { top: 130, bottom: 150, col: 1, left: 560, right: 960 }, { top: 158, bottom: 178, col: 1, left: 560, right: 960 },
+    ])
+    // a heading running across the gap: one column, lines shared as before
+    expect(mergeTextLines([...spread, line(60, 300, 700)], 40, 600).every(l => l.col === undefined)).toBe(true)
+    // a page number alone in the margin is not a second column
+    expect(mergeTextLines([line(100, 100, 500), line(128, 100, 500), line(560, 900, 920)], 80, 600).every(l => l.col === undefined)).toBe(true)
+  })
   it('finds the nearest line and makes a band over one or three lines', async () => {
     const { nearestLine, bandOver } = await import('../src/reader/comfort')
     const lines = [{ top: 100, bottom: 120 }, { top: 128, bottom: 148 }, { top: 156, bottom: 176 }]

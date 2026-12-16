@@ -8,7 +8,7 @@ import type OctavoPlugin from '../main'
 import type { Backlink } from '../library/BookLibrary'
 import { ReaderChrome, SelectionPopover, SidePanel, el, iconButton, tagFilterChips, cardTags, type PanelTab } from '../reader/ui'
 import { renderAppearance, resolveLook, forBook, LINE_CHARS } from '../reader/appearance'
-import { AwakeKeeper, Dimmer, Ruler, mergeTextLines, textRects } from '../reader/comfort'
+import { AwakeKeeper, Dimmer, Ruler, mergeTextLines, textRects, type TextRect } from '../reader/comfort'
 import { ReadingClock } from '../reader/readingClock'
 import { Peek } from '../reader/peek'
 import { offerRecap } from '../reader/recapBanner'
@@ -162,7 +162,7 @@ export class PdfView extends FileView {
     this.awake = new AwakeKeeper(() => this.containerEl.doc, () => this.plugin.settings.keepAwake,
       () => this.ready && this.app.workspace.getActiveViewOfType(PdfView) === this)
     this.register(() => this.awake.release())
-    this.root.addEventListener('mousemove', e => this.ruler.pointerAt(e.clientY))
+    this.root.addEventListener('mousemove', e => this.ruler.pointerAt(e.clientX, e.clientY))
     this.root.addEventListener('pointerdown', () => this.activity())
     // page-turner remotes and keyboards: keys still turn pages when focus sits outside the PDF (a toolbar, the tab header)
     this.registerDomEvent(this.containerEl.doc, 'keydown', e => {
@@ -170,7 +170,7 @@ export class PdfView extends FileView {
       if ((e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable], .modal-container')) return
       this.onKey(e)
     })
-    this.container.addEventListener('pointerup', () => window.setTimeout(() => this.checkSelection(), Platform.isMobile ? 350 : 60))
+    for (const ev of ['pointerup', 'pointercancel'] as const) this.container.addEventListener(ev, () => window.setTimeout(() => this.checkSelection(), Platform.isMobile ? 350 : 60))
     this.container.addEventListener('click', e => this.onClick(e))
     // ctrl/cmd+wheel; a trackpad pinch arrives as ctrl+wheel with small deltas
     this.container.addEventListener('wheel', e => {
@@ -196,7 +196,16 @@ export class PdfView extends FileView {
     this.popover.el.addEventListener('pointerdown', () => { inMenu = true }, true)
     for (const ev of ['click', 'pointercancel'] as const) this.popover.el.addEventListener(ev, () => window.setTimeout(() => { inMenu = false }, 0), true)
     this.registerDomEvent(this.containerEl.doc, 'pointerup', () => window.setTimeout(() => { inMenu = false }, 400))
-    this.registerDomEvent(this.containerEl.doc, 'selectionchange', () => { if (!this.hasSel() && !inMenu) { this.popover.hide(); this.menuRange = null } })
+    // Dragging the selection handles on iPhone and iPad sends no pointer events, only selectionchange: while the menu is
+    // up, follow the selection so the menu and every action get all of it (not the word the long-press picked first)
+    let reselect = 0
+    this.registerDomEvent(this.containerEl.doc, 'selectionchange', () => {
+      if (!this.hasSel()) { if (!inMenu) { this.popover.hide(); this.menuRange = null } return }
+      if (inMenu || !this.popover.visible) return
+      window.clearTimeout(reselect)
+      reselect = window.setTimeout(() => { if (!inMenu && this.hasSel()) this.checkSelection() }, Platform.isMobile ? 350 : 120)
+    })
+    this.register(() => window.clearTimeout(reselect))
     this.registerDomEvent(this.containerEl.doc, 'visibilitychange', () => { if (this.containerEl.doc.hidden) { this.clock.pause(); this.stopAutoScroll(); void this.savePosition() } else { this.clock.resume(); this.awake.onVisible() } })
     // auto-scroll holds while a finger or button is down (touch, click, selecting text)
     this.root.addEventListener('pointerdown', () => { this.pointerHeld = true })
@@ -374,7 +383,8 @@ export class PdfView extends FileView {
       const pv = pv1
       if (!pv?.viewport || !pv.scale) return
       const unitW = pv.viewport.width / pv.scale, unitH = pv.viewport.height / pv.scale
-      const viewH = this.container.clientHeight - (phone ? 52 : 88) // minus the bars' padding
+      const pad = getComputedStyle(this.container)
+      const viewH = this.container.clientHeight - (parseFloat(pad.paddingTop) || 0) - (parseFloat(pad.paddingBottom) || 0) // minus the bars' padding
       base = fitScale(fit, unitW, unitH, this.container.clientWidth, viewH, this.gutter(), crop)
     }
     this.fitBase = base
@@ -1015,10 +1025,18 @@ export class PdfView extends FileView {
   /** The selection the menu was opened for: on iPhone and iPad, tapping a menu button clears the live selection first. */
   private menuRange: Range | null = null
 
+  /** The live selection in the PDF, else the one the menu was opened for (a tap on the menu cleared the live one). */
+  private currentRange(): Range | null {
+    if (this.hasSel()) return this.containerEl.doc.getSelection()!.getRangeAt(0)
+    return this.menuRange?.startContainer.isConnected && !this.menuRange.collapsed ? this.menuRange : null
+  }
+
   private checkSelection() {
     if (!this.hasSel()) return
     const range = this.containerEl.doc.getSelection()!.getRangeAt(0)
     this.menuRange = range.cloneRange()
+    // read when the button is tapped: the selection may have grown since the menu opened
+    const text = () => (this.currentRange() ?? range).toString()
     this.popover.show(range.getBoundingClientRect(), {
       color: c => void this.createHighlight(c, 'highlight'),
       underline: () => void this.createHighlight(this.plugin.settings.defaultColor, 'underline'),
@@ -1026,12 +1044,12 @@ export class PdfView extends FileView {
       tags: () => void this.createHighlight(this.plugin.settings.defaultColor, 'highlight', false, true),
       copyLink: () => void this.copySelectionLink(),
       copyAs: e => showCopyMenu(this.plugin, e, () => this.copySource(), () => this.popover.hide()),
-      define: () => void this.plugin.define(range.toString(), range.toString()),
-      ask: () => void this.askAbout(range.toString()),
-      summarise: () => { this.popover.hide(); void this.plugin.summarise(range.toString(), this.title) },
-      speak: () => { const got = this.selectionToPdf(); this.popover.hide(); if (got) { this.containerEl.doc.getSelection()?.removeAllRanges(); void this.readAloud().play(got.sel.page, got.sel.beginIndex, got.sel.beginOffset) } else Speaker.say(range.toString(), this.plugin.settings.tts) },
-      translate: () => { this.popover.hide(); void this.plugin.translate(range.toString(), this.title) },
-      card: () => { this.popover.hide(); this.plugin.quoteCard(joinCopiedLines(range.toString()), this.title, this.note) },
+      define: () => void this.plugin.define(text(), text()),
+      ask: () => void this.askAbout(text()),
+      summarise: () => { this.popover.hide(); void this.plugin.summarise(text(), this.title) },
+      speak: () => { const got = this.selectionToPdf(); this.popover.hide(); if (got) { this.containerEl.doc.getSelection()?.removeAllRanges(); void this.readAloud().play(got.sel.page, got.sel.beginIndex, got.sel.beginOffset) } else Speaker.say(text(), this.plugin.settings.tts) },
+      translate: () => { this.popover.hide(); void this.plugin.translate(text(), this.title) },
+      card: () => { this.popover.hide(); this.plugin.quoteCard(joinCopiedLines(text()), this.title, this.note) },
     })
   }
 
@@ -1039,13 +1057,13 @@ export class PdfView extends FileView {
   private textLines() {
     const view = this.root.getBoundingClientRect()
     if (this.mode === 'text') return mergeTextLines(textRects(this.textView, view), view.top, view.bottom)
-    const rects: Array<{ top: number; bottom: number }> = []
+    const rects: TextRect[] = []
     for (const page of Array.from(this.container.querySelectorAll('.page'))) {
       const pr = page.getBoundingClientRect()
       if (pr.bottom < view.top || pr.top > view.bottom) continue
       for (const span of Array.from(page.querySelectorAll('.textLayer span'))) {
         const r = span.getBoundingClientRect()
-        if (r.width > 1 && r.right > view.left && r.left < view.right) rects.push({ top: r.top, bottom: r.bottom })
+        if (r.width > 1 && r.right > view.left && r.left < view.right) rects.push({ top: r.top, bottom: r.bottom, left: r.left, right: r.right })
       }
     }
     // a scanned page has no text layer: the ruler keeps a plain band
@@ -1157,9 +1175,7 @@ export class PdfView extends FileView {
 
   /** DOM selection → PDF++ selection (text-layer item index + char offset, both ends). */
   private selectionToPdf(): { sel: PdfSelection; text: string } | null {
-    const ds = this.containerEl.doc.getSelection()
-    const live = ds && !ds.isCollapsed ? ds.getRangeAt(0) : null
-    const r = live ?? (this.menuRange?.startContainer.isConnected && !this.menuRange.collapsed ? this.menuRange : null)
+    const r = this.currentRange()
     if (!r) return null
     const page = this.pageOf(r.startContainer)
     if (!page) return null
@@ -1873,7 +1889,7 @@ export class PdfView extends FileView {
       currentPage: () => this.page,
       sections: () => this.outline.filter(o => o.depth === 0).map(o => o.page),
       setSpeaking: on => this.chrome.setSpeaking(on),
-      onSpoken: span => window.setTimeout(() => { const r = span.getBoundingClientRect(); if (r.height) this.ruler.follow(r.top, r.bottom) }, 450),
+      onSpoken: span => window.setTimeout(() => { const r = span.getBoundingClientRect(); if (r.height) this.ruler.follow(r.top, r.bottom, (r.left + r.right) / 2) }, 450),
     })
   }
 

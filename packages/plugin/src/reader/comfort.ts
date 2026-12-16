@@ -73,16 +73,44 @@ export class AwakeKeeper {
   }
 }
 
-/** A line of text on screen, top and bottom in viewport pixels. */
-export interface LineBand { top: number; bottom: number }
+/** A line of text on screen, top and bottom in viewport pixels; with columns side by side, also its column and the column's sides. */
+export interface LineBand { top: number; bottom: number; col?: number; left?: number; right?: number }
+
+/** A text rectangle in viewport pixels (left and right when the reader knows them). */
+export interface TextRect { top: number; bottom: number; left?: number; right?: number }
+
+/**
+ * Columns side by side (a two-page spread, a two-column paper): horizontal ranges that no text crosses, left to right.
+ * Text that spans the gap (a title across the page) makes it one column.
+ */
+export function textColumns(rects: TextRect[], gap = 12): Array<{ left: number; right: number }> {
+  const xs = rects.filter(r => r.left !== undefined && r.right !== undefined).map(r => ({ left: r.left!, right: r.right! })).sort((a, b) => a.left - b.left)
+  const cols: Array<{ left: number; right: number }> = []
+  for (const r of xs) {
+    const last = cols[cols.length - 1]
+    if (last && r.left <= last.right + gap) last.right = Math.max(last.right, r.right)
+    else cols.push({ ...r })
+  }
+  return cols
+}
 
 /**
  * Text rectangles (viewport pixels) merged into lines: rectangles that overlap vertically by at least half of
- * the shorter one are the same line (two columns side by side share a line). Only lines fully inside
- * `top`..`bottom` are kept. Sorted top to bottom.
+ * the shorter one are the same line. Only lines fully inside `top`..`bottom` are kept. With two or more columns
+ * of text side by side, each column has its own lines (left column first, each top to bottom), so the ruler can
+ * stay on the column being read; otherwise side-by-side rectangles share a line.
  */
-export function mergeTextLines(rects: Array<{ top: number; bottom: number }>, top: number, bottom: number): LineBand[] {
-  const rs = rects.filter(r => r.bottom - r.top > 2 && r.top >= top - 1 && r.bottom <= bottom + 1).sort((a, b) => a.top - b.top)
+export function mergeTextLines(rects: TextRect[], top: number, bottom: number): LineBand[] {
+  const rs = rects.filter(r => r.bottom - r.top > 2 && r.top >= top - 1 && r.bottom <= bottom + 1)
+  const cols = textColumns(rs)
+  const perCol = cols.map(c => rows(rs.filter(r => r.left! >= c.left && r.right! <= c.right)))
+  // a stray label in the margin doesn't make columns: at least two of them need two lines or more
+  if (perCol.filter(ls => ls.length >= 2).length < 2) return rows(rs)
+  return perCol.flatMap((ls, col) => ls.map(l => ({ ...l, col, left: cols[col].left, right: cols[col].right })))
+}
+
+function rows(rects: TextRect[]): LineBand[] {
+  const rs = [...rects].sort((a, b) => a.top - b.top)
   const out: LineBand[] = []
   for (const r of rs) {
     const last = out[out.length - 1]
@@ -92,6 +120,11 @@ export function mergeTextLines(rects: Array<{ top: number; bottom: number }>, to
     } else out.push({ top: r.top, bottom: r.bottom })
   }
   return out
+}
+
+/** The column numbers present in `lines`, left to right (none when the text is one column). */
+function columnsIn(lines: LineBand[]): number[] {
+  return [...new Set(lines.map(l => l.col).filter((c): c is number => c !== undefined))].sort((a, b) => a - b)
 }
 
 /** Index of the line nearest to `y` (by its middle), or -1 when there are no lines. */
@@ -113,9 +146,9 @@ export function bandOver(lines: LineBand[], i: number, count: 1 | 3): LineBand {
 }
 
 /** Rectangles of the text under `root` (a book section or the PDF Text view) inside `view` (viewport pixels). */
-export function textRects(root: Node, view: DOMRect, dx = 0, dy = 0): Array<{ top: number; bottom: number }> {
+export function textRects(root: Node, view: DOMRect, dx = 0, dy = 0): TextRect[] {
   const doc = root.ownerDocument ?? (root as Document)
-  const out: Array<{ top: number; bottom: number }> = []
+  const out: TextRect[] = []
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: n => (!(n as Text).data.trim() || n.parentElement?.closest('script,style,rt') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
   })
@@ -126,7 +159,7 @@ export function textRects(root: Node, view: DOMRect, dx = 0, dy = 0): Array<{ to
     range.selectNodeContents(n)
     for (const r of Array.from(range.getClientRects())) {
       if (r.right + dx < view.left || r.left + dx > view.right || r.width < 1) continue
-      out.push({ top: r.top + dy, bottom: r.bottom + dy })
+      out.push({ top: r.top + dy, bottom: r.bottom + dy, left: r.left + dx, right: r.right + dx })
     }
   }
   return out
@@ -154,6 +187,9 @@ export class Ruler {
   private pendingEdge: 1 | -1 | 0 = 0
   /** following the pointer or a finger: the band slides freely (a ruler over the page); keys and read-aloud step it onto lines */
   private free = false
+  /** with columns side by side: the one being read, and a window x that picks it at the next placing (pointer, spoken word) */
+  private col = 0
+  private pickX: number | null = null
   private timer = 0
   on = false
 
@@ -163,6 +199,8 @@ export class Ruler {
     el('div', 'octavo-ruler-above', this.box)
     el('div', 'octavo-ruler-band', this.box)
     el('div', 'octavo-ruler-below', this.box)
+    el('div', 'octavo-ruler-side is-left', this.box)
+    el('div', 'octavo-ruler-side is-right', this.box)
     this.handle = el('div', 'octavo-ruler-handle', this.box)
     this.handle.setAttribute('aria-label', 'Drag the reading ruler')
     this.handle.addEventListener('pointerdown', e => this.drag(e))
@@ -198,18 +236,20 @@ export class Ruler {
   }
 
   /** Pointer position in window coordinates (desktop), forwarded from the book's iframe too. */
-  pointerAt(clientY: number): void {
+  pointerAt(clientX: number, clientY: number): void {
     if (!this.on || Platform.isMobile) return
     this.y = clientY - this.root.getBoundingClientRect().top
+    this.pickX = clientX
     this.free = true
     this.pendingEdge = 0 // the pointer is where the reader is looking: it wins over "start at the top"
     this.place()
   }
 
-  /** Read-aloud: put the ruler on the line being spoken (window coordinates). */
-  follow(top: number, bottom: number): void {
+  /** Read-aloud: put the ruler on the line being spoken (window coordinates; `x` picks its column). */
+  follow(top: number, bottom: number, x?: number): void {
     if (!this.on) return
     this.cache = null
+    if (x !== undefined) this.pickX = x
     this.pendingEdge = 0
     this.free = false
     this.y = (top + bottom) / 2 - this.root.getBoundingClientRect().top
@@ -218,13 +258,24 @@ export class Ruler {
 
   /** One line down (1) or up (-1). Returns false at the last (or first) line, where the page should turn. */
   step(dir: 1 | -1): boolean {
-    const lines = this.lines()
+    const all = this.lines()
     const rt = this.root.getBoundingClientRect().top
-    if (lines?.length) {
+    if (all?.length) {
+      const lines = this.active(all).lines
       const i = nearestLine(lines, this.y + rt)
       this.free = false
       const next = i + dir
-      if (next < 0 || next >= lines.length) { this.pendingEdge = dir; return false }
+      if (next < 0 || next >= lines.length) {
+        // the end of a column: carry on at the top of the next one (or the bottom of the one before) before the page turns
+        const cols = columnsIn(all)
+        const to = cols.indexOf(this.col) + dir
+        if (to < 0 || to >= cols.length) { this.pendingEdge = dir; return false }
+        this.col = cols[to]!
+        const there = all.filter(l => l.col === this.col), l = dir > 0 ? there[0] : there[there.length - 1]
+        this.y = (l.top + l.bottom) / 2 - rt
+        this.place()
+        return true
+      }
       this.y = (lines[next].top + lines[next].bottom) / 2 - rt
       this.place()
       return true
@@ -244,11 +295,35 @@ export class Ruler {
     return this.cache?.length ? this.cache : null
   }
 
+  /**
+   * With columns side by side, the lines of the column being read: under the pointer or spoken word, the first one
+   * after a page turn forwards (the last one backwards), else the one it was on. One column: all the lines.
+   */
+  private active(all: LineBand[]): { lines: LineBand[]; col: { left: number; right: number; gapL: number; gapR: number } | null } {
+    const cols = columnsIn(all)
+    if (cols.length < 2) { this.col = 0; return { lines: all, col: null } }
+    const side = (c: number) => all.find(l => l.col === c)!
+    if (this.pendingEdge) this.col = this.pendingEdge > 0 ? cols[0] : cols[cols.length - 1]
+    else if (this.pickX !== null) {
+      const x = this.pickX
+      const dist = (c: number) => { const s = side(c); return x < s.left! ? s.left! - x : x > s.right! ? x - s.right! : 0 }
+      this.col = cols.reduce((a, b) => (dist(b) < dist(a) ? b : a))
+    } else if (!cols.includes(this.col)) this.col = cols[0]!
+    this.pickX = null
+    const k = cols.indexOf(this.col), me = side(this.col)
+    const prev = k > 0 ? side(cols[k - 1]) : null, next = k < cols.length - 1 ? side(cols[k + 1]) : null
+    return {
+      lines: all.filter(l => l.col === this.col),
+      col: { left: me.left!, right: me.right!, gapL: prev ? me.left! - prev.right! : Infinity, gapR: next ? next.left! - me.right! : Infinity },
+    }
+  }
+
   private place(): void {
     if (!this.on) return
     const rr = this.root.getBoundingClientRect()
     const h = rr.height || 1
-    const lines = this.lines()
+    const all = this.lines()
+    const { lines, col } = all?.length ? this.active(all) : { lines: all, col: null }
     const n = this.look.lines
     let top: number, bottom: number
     if (this.pendingEdge) this.free = false
@@ -273,14 +348,17 @@ export class Ruler {
       top = Math.max(0, Math.min(h - bh, this.y - bh / 2)); bottom = top + bh
     }
     this.pendingEdge = 0
+    // on one column of several the band covers that column (and a little air), not the whole page
+    const x0 = col ? Math.max(0, col.left - rr.left - Math.min(14, col.gapL / 2)) : 0
+    const x1 = col ? Math.max(0, rr.right - col.right - Math.min(14, col.gapR / 2)) : 0
     this.box.toggleClass('is-free', this.free)
-    this.box.setCssProps({ '--ruler-top': `${Math.round(top)}px`, '--ruler-h': `${Math.round(bottom - top)}px` })
+    this.box.setCssProps({ '--ruler-top': `${Math.round(top)}px`, '--ruler-h': `${Math.round(bottom - top)}px`, '--ruler-x0': `${Math.round(x0)}px`, '--ruler-x1': `${Math.round(x1)}px` })
   }
 
   private drag(e: PointerEvent): void {
     e.preventDefault(); e.stopPropagation()
     const win = this.root.win
-    const move = (ev: PointerEvent) => { this.y = ev.clientY - this.root.getBoundingClientRect().top; this.free = true; this.pendingEdge = 0; this.place() }
+    const move = (ev: PointerEvent) => { this.y = ev.clientY - this.root.getBoundingClientRect().top; this.pickX = ev.clientX; this.free = true; this.pendingEdge = 0; this.place() }
     const up = () => { win.removeEventListener('pointermove', move); win.removeEventListener('pointerup', up); win.removeEventListener('pointercancel', up) }
     win.addEventListener('pointermove', move)
     win.addEventListener('pointerup', up)

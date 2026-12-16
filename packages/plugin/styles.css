@@ -387,6 +387,7 @@ body.octavo-immersive .mobile-navbar { transform: translateY(140%); opacity: 0; 
 .is-mobile .octavo-pdf .octavo-topbar,
 .is-mobile .workspace-leaf-content[data-type="octavo-epub"] .octavo-topbar { padding-top: max(6px, var(--safe-area-inset-top, env(safe-area-inset-top))); }
 .is-mobile .octavo-pdf-container { padding-top: calc(44px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px))); }
+.is-mobile .octavo-pdf-container { padding-bottom: calc(48px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))); } /* the last page clears the footer and the home indicator */
 
 /* ── focus mode: everything but the reading pane hidden; overlays still work ─────────────── */
 body.octavo-focus .workspace-ribbon,
@@ -656,7 +657,12 @@ body.is-phone:not(.octavo-immersive) .octavo-tts-bar { bottom: calc(var(--navbar
 .octavo-ruler > div { position: absolute; left: 0; right: 0; transition: var(--ruler-glide); }
 .octavo-ruler-above { top: 0; height: var(--ruler-top, 30%); background: var(--ruler-shade); }
 .octavo-ruler-below { top: calc(var(--ruler-top, 30%) + var(--ruler-h, 34px)); bottom: 0; background: var(--ruler-shade); }
-.octavo-ruler-band { top: var(--ruler-top, 30%); height: var(--ruler-h, 34px); }
+.octavo-ruler > .octavo-ruler-band { top: var(--ruler-top, 30%); height: var(--ruler-h, 34px); left: var(--ruler-x0, 0px); right: var(--ruler-x1, 0px); }
+/* two columns side by side: the band row is shaded beside the column being read (both 0 wide on one column) */
+.octavo-ruler > .octavo-ruler-side { top: var(--ruler-top, 30%); height: var(--ruler-h, 34px); background: var(--ruler-shade); }
+.octavo-ruler > .octavo-ruler-side.is-left { right: auto; width: var(--ruler-x0, 0px); }
+.octavo-ruler > .octavo-ruler-side.is-right { left: auto; width: var(--ruler-x1, 0px); }
+.octavo-ruler[data-style="shade"] > .octavo-ruler-above { left: var(--ruler-x0, 0px); right: var(--ruler-x1, 0px); }
 .octavo-ruler .octavo-ruler-below { transition: top .12s cubic-bezier(.2, .7, .2, 1); }
 /* Spotlight (lightbox): the line clear, the rest dimmed */
 .octavo-ruler[data-style="lightbox"] .octavo-ruler-band { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ruler-ink) 38%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--ruler-ink) 38%, transparent); }
@@ -665,8 +671,9 @@ body.is-phone:not(.octavo-immersive) .octavo-tts-bar { bottom: calc(var(--navbar
 .octavo-ruler[data-style="shade"] .octavo-ruler-below,
 .octavo-ruler[data-style="bar"] .octavo-ruler-above, .octavo-ruler[data-style="bar"] .octavo-ruler-below,
 .octavo-ruler[data-style="underline"] .octavo-ruler-above, .octavo-ruler[data-style="underline"] .octavo-ruler-below { display: none; }
+.octavo-ruler:not([data-style="lightbox"]) .octavo-ruler-side { display: none; }
 /* Bar: a soft tint of the theme's text colour over the line */
-.octavo-ruler[data-style="bar"] .octavo-ruler-band { left: 8px; right: 8px; border-radius: 6px; background: color-mix(in srgb, var(--octavo-fg, var(--text-normal)) calc(var(--ruler-dark, 0.25) * 55%), transparent); }
+.octavo-ruler[data-style="bar"] > .octavo-ruler-band { left: calc(var(--ruler-x0, 0px) + 8px); right: calc(var(--ruler-x1, 0px) + 8px); border-radius: 6px; background: color-mix(in srgb, var(--octavo-fg, var(--text-normal)) calc(var(--ruler-dark, 0.25) * 55%), transparent); }
 /* Underline: a line under the line, in the accent colour */
 .octavo-ruler[data-style="underline"] .octavo-ruler-band { border-bottom: 2px solid color-mix(in srgb, var(--interactive-accent) 80%, transparent); }
 /* drag handle (phones and tablets): 22 pt to see, 44 pt to touch */
