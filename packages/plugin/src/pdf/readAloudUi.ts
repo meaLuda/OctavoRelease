@@ -1,5 +1,5 @@
+import { naturalVoice, ttsChapterKey } from '../cloud/pro'
 import { Menu, Notice, setIcon } from 'obsidian'
-import { hasCloud } from '@octavo/shared'
 import type OctavoPlugin from '../main'
 import { el, iconButton } from '../reader/ui'
 import { Speaker } from '../reader/speech'
@@ -17,6 +17,8 @@ export interface ReadAloudHost {
   /** First page of each top-level outline entry. */
   sections(): number[]
   setSpeaking(on: boolean): void
+  /** The book's id (the chapter key of a natural-voice request starts with it). */
+  bookId?(): string
   /** The first span of each sentence as it is read (the reading ruler follows it). */
   onSpoken?(span: HTMLElement): void
 }
@@ -110,10 +112,10 @@ export class PdfReadAloudUi {
   private async engine(): Promise<SpeechEngine> {
     const t = this.plugin.settings.tts
     const cloud = this.plugin.cloud
-    if (t.engine === 'cloud' && cloud.signedIn) {
-      if (!cloud.ent) await cloud.refresh().catch(() => null)
-      if (hasCloud(cloud.ent?.tier)) return new CloudEngine((text, sig) => cloud.tts(text, t.cloudVoice, sig))
-      new Notice('Natural voices need an Octavo Cloud plan; using the system voice.')
+    // natural voices: the plan, or a free try (one per chapter, counted by the server); declined → system voice
+    if (t.engine === 'cloud') {
+      if (await cloud.requirePro('tts')) return new CloudEngine(naturalVoice((...a) => cloud.tts(...a), t.cloudVoice, () => ttsChapterKey(this.host.bookId?.() ?? '', this.host.currentPage(), this.host.sections())))
+      new Notice('Reading with your system voice.')
     }
     return new SystemEngine(() => Speaker.voice(t.voice))
   }

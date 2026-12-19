@@ -25,16 +25,24 @@ describe('account usage', () => {
 
 describe('plan line', () => {
   it('shows status and renewal or end date', () => {
-    expect(planLine({ tier: 'cloud', status: 'active', renewsAt: '2026-11-03T00:00:00Z' })).toMatch(/^Cloud · active · renews .*2026$/)
-    expect(planLine({ tier: 'cloud', status: 'cancelled', renewsAt: '2026-11-03T00:00:00Z', endsAt: '2026-11-03T00:00:00Z' })).toMatch(/^Cloud · cancelled · ends /)
-    expect(planLine({ tier: 'cloud', status: 'past_due' })).toBe('Cloud · past due')
+    expect(planLine({ tier: 'cloud', status: 'active', renewsAt: '2026-11-03T00:00:00Z' })).toMatch(/^Octavo Pro · active · renews .*2026$/)
+    expect(planLine({ tier: 'cloud', status: 'cancelled', renewsAt: '2026-11-03T00:00:00Z', endsAt: '2026-11-03T00:00:00Z' })).toMatch(/^Octavo Pro · cancelled · ends /)
+    expect(planLine({ tier: 'cloud', status: 'past_due' })).toBe('Octavo Pro · past due')
   })
   it('founders have no renewal and free has no status', () => {
     expect(planLine({ tier: 'founder', isFounder: true, status: 'active', renewsAt: '2026-11-03' })).toBe('Founder (lifetime)')
     expect(planLine({ tier: 'free', status: 'none' })).toBe('Free')
-    expect(planLine({ tier: 'cloud', renewsAt: 'not a date' })).toBe('Cloud')
+    expect(planLine({ tier: 'cloud', renewsAt: 'not a date' })).toBe('Octavo Pro')
   })
   it('exports into Octavo/ with the date', () => {
     expect(exportPath(new Date('2026-10-10T12:00:00Z'))).toBe('Octavo/octavo-export-2026-10-10.json')
+  })
+})
+
+describe('plan names', () => {
+  it('Octavo Pro, Pro + AI, Founder (lifetime), Free', async () => {
+    const { planName } = await import('../src/cloud/account')
+    expect(['cloud', 'cloud_ai', 'founder', 'free', undefined].map(t => planName(t))).toEqual(['Octavo Pro', 'Pro + AI', 'Founder (lifetime)', 'Free', 'Free'])
+    expect(planLine({ tier: 'cloud_ai', status: 'active' })).toBe('Pro + AI · active')
   })
 })

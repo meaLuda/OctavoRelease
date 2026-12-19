@@ -3,7 +3,7 @@
  * flashcard parsing and the Spaced Repetition cards writer. Pure: no Obsidian imports, unit-tested.
  */
 
-export type AiFeature = 'explain' | 'summarise' | 'chapter' | 'ask' | 'flashcards' | 'translate' | 'recap'
+export type AiFeature = 'explain' | 'summarise' | 'chapter' | 'ask' | 'flashcards' | 'translate' | 'recap' | 'questions' | 'think'
 export interface Card { q: string; a: string }
 
 export interface ExplainInput { text: string; context?: string; bookTitle?: string }
@@ -14,13 +14,19 @@ export interface FlashcardsInput { highlights: Array<string | { text: string; no
 export interface TranslateInput { text: string; to: string }
 /** "Story so far": only what the reader has passed (summaries, highlights, the pages just before their place). */
 export interface RecapInput { bookTitle?: string; position?: number | string; summaries?: string[]; highlights?: string[]; recent: string }
-export type AiInput = ExplainInput | SummariseInput | ChapterInput | AskInput | FlashcardsInput | TranslateInput | RecapInput
+/** Chapter study: questions to read for, from the chapter text. */
+export interface QuestionsInput { text: string; title?: string; bookTitle?: string }
+/** Think with, "Ask me": the passage, the method, the exchanges so far and the session (one free try per session). */
+export interface ThinkInput { passage: string; method?: string; history: Array<{ q: string; a: string }>; session: string; bookTitle?: string }
+export type AiInput = ExplainInput | SummariseInput | ChapterInput | AskInput | FlashcardsInput | TranslateInput | RecapInput | QuestionsInput | ThinkInput
 
 /** Server reply for POST /v1/ai/:feature. */
-export interface HostedReply { text?: string; cards?: Card[]; provider: string; cached: boolean; creditsLeft: number; truncated?: boolean }
+export interface HostedReply { text?: string; cards?: Card[]; questions?: string[]; reply?: string; done?: boolean; provider: string; cached: boolean; creditsLeft: number; truncated?: boolean }
 
 /** Input caps (characters), matching the server's, so we never send more than it will read. */
-export const INPUT_CAPS: Record<AiFeature, number> = { explain: 4_000, summarise: 20_000, chapter: 120_000, ask: 16_000, flashcards: 8_000, translate: 6_000, recap: 24_000 }
+export const INPUT_CAPS: Record<AiFeature, number> = { explain: 4_000, summarise: 20_000, chapter: 120_000, ask: 16_000, flashcards: 8_000, translate: 6_000, recap: 24_000, questions: 32_000, think: 8_000 }
+/** The server keeps the passage of a Think with session to this many characters. */
+export const THINK_PASSAGE = 3_000
 
 /** The request for Octavo AI. `allowFallback: false` keeps DeepSeek (servers in China) out of the route entirely. */
 export function hostedRequest(feature: AiFeature, input: AiInput, allowFallback: boolean): { path: string; method: 'POST'; body: string } {
@@ -35,6 +41,8 @@ export function hostedRequest(feature: AiFeature, input: AiInput, allowFallback:
     case 'flashcards': { const i = input as FlashcardsInput; body = { highlights: budgetHighlights(i.highlights, cap), bookTitle: i.bookTitle }; break }
     case 'translate': { const i = input as TranslateInput; body = { text: clip(i.text), to: clip(i.to, 60) }; break }
     case 'recap': { const i = input as RecapInput; body = { ...recapParts(i), bookTitle: i.bookTitle, position: i.position }; break }
+    case 'questions': { const i = input as QuestionsInput; body = { text: clip(i.text), title: i.title, bookTitle: i.bookTitle }; break }
+    case 'think': { const i = input as ThinkInput; body = { passage: clip(i.passage, THINK_PASSAGE), method: i.method, history: i.history, session: i.session, bookTitle: i.bookTitle }; break }
   }
   return { path: `/v1/ai/${feature}`, method: 'POST', body: JSON.stringify({ ...body, allowFallback }) }
 }
@@ -101,6 +109,17 @@ export const BYO_PROMPTS = {
       (p.highlights.length ? `Passages the reader highlighted:\n${p.highlights.map(h => `- "${h}"`).join('\n')}\n\n` : '') +
       `The pages just before where they stopped:\n"""${p.recent}"""`
   },
+  questions: (i: QuestionsInput) =>
+    `Write 3 to 8 questions for a reader to think about after this chapter${i.title ? ` ("${i.title}")` : ''}${i.bookTitle ? ` of "${i.bookTitle}"` : ''}: what the chapter says, why it matters and how it connects. ` +
+    `Each question must be answerable from the chapter text alone and be under 25 words. Never mention or hint at anything that happens after this chapter. ` +
+    `Return JSON only: {"questions":["question"]}.\n\nChapter text:\n"""${i.text.slice(0, INPUT_CAPS.questions)}"""`,
+  think: (i: ThinkInput) =>
+    `You are a thinking partner for a passage the reader chose${i.bookTitle ? ` from "${i.bookTitle}"` : ''}. Ask one open question at a time. ` +
+    `When the reader has answered, first say briefly what their answer gets right, then ask your next question. Never answer your own question and never lecture.` +
+    `${i.method ? ` Shape your questions by this thinking method: ${i.method}.` : ''} Return JSON only: {"reply":"what you say","done":false}.\n\n` +
+    `Passage:\n"""${i.passage.slice(0, THINK_PASSAGE)}"""\n\n` +
+    (i.history.length ? `The conversation so far:\n${i.history.map(h => `You asked: ${h.q}\nThe reader answered: ${h.a}`).join('\n\n')}\n\n` : '') +
+    (i.history.length ? 'Say what their last answer gets right, then ask your next question.' : 'Ask your first question.'),
   flashcards: (i: FlashcardsInput) =>
     `Make study flashcards from these highlights${i.bookTitle ? ` from "${i.bookTitle}"` : ''}. Return JSON only, in this shape: {"cards":[{"q":"question","a":"answer"}]}. One to three cards per highlight, at most 40 cards; answers under 25 words.\n\n` +
     budgetHighlights(i.highlights, INPUT_CAPS.flashcards).map((h, n) => `${n + 1}. ${h.text}${h.note ? `\n(Reader's note: ${h.note})` : ''}`).join('\n\n'),
@@ -111,6 +130,36 @@ export function savedSummaries(md: string): string[] {
   const m = /\n## Chapter summaries\n([\s\S]*?)(?=\n## |$)/.exec(`\n${md}`)
   if (!m) return []
   return m[1].split(/\n(?=### )/).map(b => b.replace(/^### /, '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+}
+
+// ───────────── Think with and chapter questions ─────────────
+
+const jsonIn = (raw: string): unknown => {
+  const t = raw.replace(/```(?:json)?/gi, '').trim()
+  const start = t.search(/[[{]/)
+  if (start < 0) return undefined
+  try { return JSON.parse(t.slice(start, Math.max(t.lastIndexOf('}'), t.lastIndexOf(']')) + 1)) } catch { return undefined }
+}
+
+/** A thinking partner's turn: JSON {reply, done}, or plain text taken as the reply. */
+export function parseThink(raw: string): { reply: string; done: boolean } {
+  const v = jsonIn(raw) as { reply?: unknown; done?: unknown } | undefined
+  if (v && typeof v.reply === 'string') return { reply: v.reply.trim(), done: v.done === true }
+  return { reply: raw.replace(/```(?:json)?/gi, '').trim(), done: false }
+}
+
+/** Questions from a model answer: JSON (a list or {questions}) or numbered lines; repeated and 25-word-plus ones dropped. */
+export function parseQuestions(raw: string): string[] {
+  const v = jsonIn(raw)
+  const list = Array.isArray(v) ? v : Array.isArray((v as { questions?: unknown } | undefined)?.questions) ? (v as { questions: unknown[] }).questions : null
+  const items = list ? list.map(x => (typeof x === 'string' ? x : '')) : raw.split('\n').map(l => l.replace(/^\s*(?:[-*]|\d+[.)])\s*/, ''))
+  const seen = new Set<string>(), out: string[] = []
+  for (const q of items.map(x => x.replace(/\s+/g, ' ').trim())) {
+    if (!q || q.split(' ').length >= 25 || seen.has(q.toLowerCase())) continue
+    seen.add(q.toLowerCase())
+    out.push(q)
+  }
+  return out.slice(0, 8)
 }
 
 // ───────────── flashcards ─────────────

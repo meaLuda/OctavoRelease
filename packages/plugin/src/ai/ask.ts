@@ -25,11 +25,16 @@ interface OllamaChat { error?: string; message?: { content?: string } }
 
 const ollamaBase = (s: OctavoSettings) => (s.ai.baseUrl || 'http://localhost:11434').replace(/\/$/, '')
 
-/** Models installed in the local Ollama (empty list if it isn't running). */
+/** Embedding models (nomic-embed-text, qwen3-embedding, bge-m3…) turn text into numbers and can't answer. */
+const isEmbeddingModel = (name: string, family = '') => /embed/i.test(name) || /bert/i.test(family)
+
+/** Models installed in the local Ollama that can answer (empty list if it isn't running). */
 export async function listOllamaModels(s: OctavoSettings): Promise<string[]> {
   try {
     const res = await within(requestUrl({ url: `${ollamaBase(s)}/api/tags`, throw: false }), 5000)
-    return res.status === 200 ? ((res.json as { models?: Array<{ name: string }> } | null)?.models ?? []).map(m => String(m.name)) : []
+    if (res.status !== 200) return []
+    const models = (res.json as { models?: Array<{ name: string; details?: { family?: string; families?: string[] } }> } | null)?.models ?? []
+    return models.filter(m => !isEmbeddingModel(String(m.name), [m.details?.family, ...(m.details?.families ?? [])].join(' '))).map(m => String(m.name))
   } catch { return [] }
 }
 
@@ -80,13 +85,19 @@ export async function askAI(s: OctavoSettings, prompt: string, onText?: (soFar: 
 
 async function askOllama(s: OctavoSettings, prompt: string, onText?: (soFar: string) => void | boolean): Promise<string> {
   let model = s.ai.model
+  if (model && isEmbeddingModel(model)) throw new Error(`${model} is an embedding model, so it can't answer. Choose another model in Settings → Octavo Reader → AI.`)
   if (!model) model = (await listOllamaModels(s))[0] ?? DEFAULT_MODELS.ollama
   // Ollama's default context (2 to 8K tokens) drops the start of a long prompt, instructions included: size it to the prompt
   // (about 3.5 characters a token) plus room for the answer. A 300 word chapter summary needs more than 400 tokens.
   const num_predict = 1024
   const num_ctx = Math.min(32_768, Math.max(4096, Math.ceil((prompt.length / 3.5 + num_predict) / 2048) * 2048))
   const options = { num_predict, num_ctx, temperature: 0.3 }
-  const body = JSON.stringify({ model, stream: !!onText, options, messages: [{ role: 'user', content: prompt }] })
+  // Thinking models (granite4.2, gemma4, qwen3…) would otherwise spend the answer's tokens thinking and answer nothing.
+  // A model that refuses the setting is asked again without it.
+  let think: false | undefined = false
+  const refusesThink = (error: string | undefined) => think === false && /think/i.test(error ?? '')
+  const chat = (stream: boolean) => JSON.stringify({ model, stream, ...(think === false ? { think } : {}), options, messages: [{ role: 'user', content: prompt }] })
+  const body = chat(!!onText)
   const url = `${ollamaBase(s)}/api/chat`
   if (onText) {
     // Ollama allows app:// origins by default, so the renderer can stream directly.
@@ -95,6 +106,7 @@ async function askOllama(s: OctavoSettings, prompt: string, onText?: (soFar: str
       const ac = new AbortController()
       const res = await within(activeWindow.fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: ac.signal }), OLLAMA_TIMEOUT_MS)
         .catch(e => { ac.abort(); throw e })
+      if (res.status === 400 && refusesThink(await res.clone().text().catch(() => ''))) { ac.abort(); think = undefined; throw new TypeError('ask again without think') }
       if (!res.ok || !res.body) throw new Error(`Ollama HTTP ${res.status}`)
       const reader = res.body.getReader()
       const dec = new TextDecoder()
@@ -120,7 +132,11 @@ async function askOllama(s: OctavoSettings, prompt: string, onText?: (soFar: str
       if (!(e instanceof TypeError)) throw e // TypeError = blocked by CORS/network: fall back below
     }
   }
-  const res = await within(requestUrl({ url, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model, stream: false, options, messages: [{ role: 'user', content: prompt }] }), throw: false }), OLLAMA_TIMEOUT_MS)
+  let res = await within(requestUrl({ url, method: 'POST', headers: { 'content-type': 'application/json' }, body: chat(false), throw: false }), OLLAMA_TIMEOUT_MS)
+  if (res.status === 400 && refusesThink((res.json as OllamaChat | null)?.error)) {
+    think = undefined
+    res = await within(requestUrl({ url, method: 'POST', headers: { 'content-type': 'application/json' }, body: chat(false), throw: false }), OLLAMA_TIMEOUT_MS)
+  }
   const j = res.json as OllamaChat | null
   if (res.status >= 400) throw new Error(j?.error ?? `Ollama HTTP ${res.status}`)
   const text = j?.message?.content ?? ''

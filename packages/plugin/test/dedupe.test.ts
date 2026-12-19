@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseHighlights, upsertHighlight, HIGHLIGHTS_HEADING, type Highlight } from '@octavo/shared'
+import { findAttachments, insertAttachment, parseHighlights, parseThinks, permanentLinkLine, upsertHighlight, upsertThink, HIGHLIGHTS_HEADING, type Highlight } from '@octavo/shared'
 import { groupDuplicates, mergeHighlightBlocks, mergeProps } from '../src/library/dedupe'
 
 const hl = (id: string, exact: string): Highlight => ({
@@ -65,5 +65,40 @@ describe('mergeProps', () => {
   })
   it('keeps the kept note\'s values when they are already furthest', () => {
     expect(mergeProps({ progress: 0.9, 'last-read': '2026-10-05', status: 'finished' }, [{ progress: 0.1, 'last-read': '2026-10-01', status: 'reading' }])).toEqual({})
+  })
+})
+
+describe('merging duplicates carries Think with blocks and permanent-note links', () => {
+  const H = (id: string): Highlight => ({ id, color: 'yellow', style: 'highlight', created: 'c', anchor: { cfi: id, quote: { exact: `quote ${id}`, prefix: '', suffix: '' } } })
+  const T = (id: string, a = '') => ({ for: id, method: 'inversion', title: 'Inversion', questions: [{ q: 'Why?', a }] })
+  const base = (ids: string[]) => ids.reduce((m, id) => upsertHighlight(m, H(id), `L${id}`), '# B\n\n## Highlights\n')
+
+  it('a highlight only the duplicate has comes over with its think block', () => {
+    const keep = base(['a'])
+    const dup = upsertThink(base(['a', 'b']), T('b', 'answer'))
+    const { md } = mergeHighlightBlocks(keep, [dup])
+    expect(parseHighlights(md).map(h => h.id)).toEqual(['a', 'b'])
+    expect(parseThinks(md).map(t => [t.for, t.questions[0]!.a])).toEqual([['b', 'answer']])
+  })
+
+  it('a think block both notes have is kept once', () => {
+    const keep = upsertThink(base(['a']), T('a', 'same'))
+    const dup = upsertThink(base(['a']), T('a', 'same'))
+    const { md } = mergeHighlightBlocks(keep, [dup])
+    expect(parseThinks(md).map(t => t.questions[0]!.a)).toEqual(['same'])
+  })
+
+  it('review fix: when the duplicate holds different answers for the same method, both blocks are kept (nothing goes to the trash unseen)', () => {
+    const keep = upsertThink(base(['a']), T('a', 'mine'))
+    const dup = upsertThink(base(['a']), T('a', 'theirs'))
+    const { md } = mergeHighlightBlocks(keep, [dup])
+    expect(parseThinks(md).map(t => t.questions[0]!.a)).toEqual(['mine', 'theirs'])
+  })
+
+  it('a think block or permanent-note link only the duplicate has, for a highlight both have, is added under it', () => {
+    const keep = base(['a'])
+    const dup = insertAttachment(upsertThink(base(['a']), T('a', 'x')), 'a', permanentLinkLine('Notes/P', 'P', 'a'))
+    const { md } = mergeHighlightBlocks(keep, [dup])
+    expect(findAttachments(md, 'a').map(x => x.kind)).toEqual(['think', 'link'])
   })
 })

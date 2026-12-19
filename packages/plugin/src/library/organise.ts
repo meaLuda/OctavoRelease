@@ -77,6 +77,66 @@ export function folderChain(path: string): string[] {
   return parts.map((_, i) => parts.slice(0, i + 1).join('/'))
 }
 
+// ───────────── folder shelves and Up next ─────────────
+
+/** A book path is in a folder (or one of its subfolders). */
+export const inFolder = (path: string, folder: string): boolean => path.startsWith(`${folder.replace(/\/$/, '')}/`)
+
+const LEADING_NUMBER = /^(\d{1,3})[\s._-]+(?=\S)/
+/** "03 Farming & Homesteading" shows as "Farming & Homesteading": a leading number only sets the order. */
+export const folderShelfLabel = (name: string): string => name.replace(LEADING_NUMBER, '')
+
+export interface FolderShelf { key: `f:${string}`; path: string; label: string; count: number }
+
+/**
+ * One shelf per top-level folder that holds books, under each scanned folder (or the vault's top level when the whole
+ * vault is scanned). Books directly in a scanned folder, or outside the scanned folders, get no folder shelf. Folders
+ * with a leading number come first in its order, then the rest by name. Counts include subfolders.
+ */
+export function folderShelves(books: Array<{ path: string }>, scanned: string[]): FolderShelf[] {
+  const roots = scanned.map(r => r.replace(/\/$/, '')).filter(Boolean)
+  const counts = new Map<string, number>()
+  for (const b of books) {
+    const root = roots.length ? roots.find(r => inFolder(b.path, r)) : ''
+    if (root === undefined) continue
+    const rel = root ? b.path.slice(root.length + 1) : b.path
+    const top = rel.includes('/') ? rel.split('/')[0] : ''
+    if (!top) continue
+    const path = root ? `${root}/${top}` : top
+    counts.set(path, (counts.get(path) ?? 0) + 1)
+  }
+  const name = (p: string) => p.split('/').pop()!
+  const num = (p: string) => { const m = LEADING_NUMBER.exec(name(p)); return m ? Number(m[1]) : Infinity }
+  return [...counts].sort(([a], [b]) => num(a) - num(b) || name(a).localeCompare(name(b), undefined, { numeric: true, sensitivity: 'base' }))
+    .map(([path, count]) => ({ key: `f:${path}` as const, path, label: folderShelfLabel(name(path)), count }))
+}
+
+/** "3 books, 1 of them in Investment": the folder's count and its subfolders that hold books. */
+export function folderLine(books: Array<{ path: string }>, folder: string): { count: number; sub: Array<{ name: string; count: number }> } {
+  const inside = books.filter(b => inFolder(b.path, folder))
+  const sub = new Map<string, number>()
+  for (const b of inside) {
+    const rel = b.path.slice(folder.length + 1)
+    if (rel.includes('/')) { const n = rel.split('/')[0]; sub.set(n, (sub.get(n) ?? 0) + 1) }
+  }
+  return { count: inside.length, sub: [...sub].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([name, count]) => ({ name, count })) }
+}
+
+/**
+ * Up next: the "Want to read" books in the order the reader chose. `upNext` only stores the order; a book in it that
+ * is no longer "Want to read" (or gone) is dropped, and "Want to read" books not in it come after, as they are.
+ */
+export const upNextOrder = (want: string[], upNext: string[]): string[] => [...upNext.filter(p => want.includes(p)), ...want.filter(p => !upNext.includes(p))]
+
+/** The list with item `from` moved to position `to` (clamped); out of range `from` changes nothing. */
+export function moveItem<T>(list: T[], from: number, to: number): T[] {
+  if (from < 0 || from >= list.length) return [...list]
+  const out = [...list]
+  const [x] = out.splice(from, 1)
+  out.splice(Math.max(0, Math.min(out.length, to)), 0, x)
+  return out
+}
+
 const ci = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 const anyCi = (want: string[], have: string[]) => want.some(w => have.some(h => ci(w, h)))
 
@@ -126,10 +186,11 @@ export function describeFilter(f: LibFilter): string {
   return parts.join(' · ') || 'All books'
 }
 
-/** Build a smart collection from the current shelf (status or collection) plus the facet filter. */
+/** Build a smart collection from the current shelf (status, collection or folder) plus the facet filter. */
 export function makeSmartCollection(name: string, facets: LibFilter, shelf: string, existing: SmartCollection[], now = Date.now()): SmartCollection {
   const filter = normalizeFilter(facets)
   if (shelf.startsWith('c:')) filter.collections = [shelf.slice(2)]
+  else if (shelf.startsWith('f:')) { if (!filter.folders.includes(shelf.slice(2))) filter.folders = [...filter.folders, shelf.slice(2)] }
   else if (shelf !== 'all' && !shelf.startsWith('s:')) filter.status = shelf
   let id = `sc-${now.toString(36)}`
   for (let i = 2; existing.some(s => s.id === id); i++) id = `sc-${now.toString(36)}-${i}`

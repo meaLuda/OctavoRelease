@@ -2,27 +2,38 @@ import { Platform } from 'obsidian'
 import { QR } from './devStripQr'
 
 /**
- * "More from the developer": three paper tickets at the bottom of the settings tab, each a link with its own QR code.
+ * "More from the developer": paper tickets at the bottom of the settings tab, each a link with its own QR code.
+ * Three everywhere, plus StickyPeels (a Mac app) on macOS desktop only.
  * Everything is bundled (no network, no tracking), as Obsidian's developer policies require for in-plugin ads.
  */
-interface Ticket { cls: string; href: string; no: string; label?: string; bolt?: boolean; title: (el: HTMLElement) => void; sub: string; url: string; qr: keyof typeof QR }
+interface Ticket { cls: string; href: string; label?: string; bolt?: boolean; macOnly?: boolean; title: (el: HTMLElement) => void; sub: string; url: string; qr: keyof typeof QR }
 
 const TICKETS: Ticket[] = [
-  { cls: 'cloud', href: 'https://octavo.devformat.tools/#pricing', no: 'No. 01', label: 'Octavo Cloud', qr: 'cloud',
-    title: el => { el.setText('Your library, on every device') }, sub: 'Sync, OCR for scanned PDFs, natural voices.', url: 'octavo.devformat.tools' },
-  { cls: 'lpdf', href: 'https://lightningpdf.dev', no: 'No. 02', label: 'LightningPDF', bolt: true, qr: 'lightningpdf',
+  { cls: 'cloud', href: 'https://octavo.devformat.tools/#pricing', label: 'Octavo Pro', qr: 'cloud',
+    title: el => { el.setText('Your library, on every device') }, sub: 'Cloud library, OCR, natural voices. 4 free tries each.', url: 'octavo.devformat.tools' },
+  { cls: 'lpdf', href: 'https://lightningpdf.dev', label: 'LightningPDF', bolt: true, qr: 'lightningpdf',
     title: el => { el.createSpan({ cls: 'octavo-tix-hl', text: 'HTML to PDF' }); el.appendText(' in under 100 ms') },
     sub: 'A PDF API for developers. Free for 100 PDFs a month.', url: 'lightningpdf.dev' },
-  { cls: 'btw', href: 'https://munyala.pro', no: 'No. 03', qr: 'site',
+  { cls: 'sticky', href: 'https://munyala.pro/stickypeels', label: 'StickyPeels', macOnly: true, qr: 'stickypeels',
+    title: el => { el.setText('Sticky notes that grow into pages') },
+    sub: 'Quick Capture, reminders and pads on your Mac desktop. Free.', url: 'munyala.pro/stickypeels' },
+  { cls: 'btw', href: 'https://munyala.pro', qr: 'site',
     title: el => { el.setText('Btw,') }, // CSS sets it lowercase
     sub: 'I build backends, data and AI. Hire me.', url: 'munyala.pro' },
 ]
 
+/** The tickets this device shows, numbered by position (No. 01, No. 02, ...). StickyPeels only on macOS desktop. */
+export function devTickets(macDesktop: boolean) {
+  return TICKETS.filter(t => macDesktop || !t.macOnly).map((t, i) => ({ ...t, no: `No. ${String(i + 1).padStart(2, '0')}` }))
+}
+
 export function renderDevStrip(parent: HTMLElement) {
+  const tickets = devTickets(Platform.isMacOS && !Platform.isMobile)
   const box = parent.createEl('section', { cls: 'octavo-tix', attr: { 'aria-label': 'More from the developer' } })
   box.toggleClass('is-phone', Platform.isMobile)
+  box.toggleClass('is-four', tickets.length === 4)
   const row = box.createDiv({ cls: 'octavo-tix-row' })
-  for (const t of TICKETS) {
+  for (const t of tickets) {
     const a = row.createEl('a', { cls: `octavo-tix-stub octavo-tix-${t.cls}`, href: t.href })
     if (t.cls === 'btw') stamp(a)
     const text = a.createDiv({ cls: 'octavo-tix-text' })

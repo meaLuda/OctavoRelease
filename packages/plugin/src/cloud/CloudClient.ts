@@ -10,6 +10,18 @@ import { exportPath, planLine, planName, usageLine, usageMeters, type Me } from 
 import { hostedRequest, type AiFeature, type AiInput, type HostedReply } from '../ai/hosted'
 import { cloudLabelsKey, groupByCollection, labelsKey, mergeCloudLabels, noteLabels } from '../library/organise'
 import { destructive } from '../platform'
+import { decide, trialNotice, unlocks, type ProFeature, type Trials } from './pro'
+import { ProModal } from './ProModal'
+
+/** A server answer that is an error, with its body: a 402 for a Pro feature carries trialEnded, offer and freePath. */
+export class CloudHttpError extends Error {
+  constructor(readonly status: number, readonly body: Record<string, unknown> | undefined, message: string) { super(message) }
+  /** The server refused a Pro feature: tries used up (trialEnded) or not offered for this account. */
+  get proBlocked(): boolean { return this.status === 402 && !!(this.body?.trialEnded || this.body?.upgrade) }
+}
+
+/** The `trial` field the server adds to an answer that ran on a free try. */
+export interface TrialReply { feature: ProFeature; used: number; left: number; limit: number; counted: boolean }
 
 export type CheckoutPlan = 'cloud_monthly' | 'cloud_yearly' | 'cloud_ai_monthly' | 'cloud_ai_yearly' | 'founder'
 
@@ -41,7 +53,8 @@ export class CloudClient {
     const res = await requestUrl({
       url: `${this.s.apiBase.replace(/\/$/, '')}${path}`,
       method: init.method ?? 'GET',
-      headers: { 'content-type': 'application/json', ...(this.s.token ? { authorization: `Bearer ${this.s.token}` } : {}), ...init.headers },
+      // x-octavo-trials: this build understands free tries (older builds never spend one)
+      headers: { 'content-type': 'application/json', 'x-octavo-trials': '1', ...(this.s.token ? { authorization: `Bearer ${this.s.token}` } : {}), ...init.headers },
       body: init.body,
       throw: false,
     })
@@ -49,10 +62,70 @@ export class CloudClient {
     const json = (() => { try { return res.json as unknown } catch { return undefined } })()
     if (res.status === 401) { this.s.token = ''; await this.plugin.saveSettings(); throw new Error('Signed out — please sign in again') }
     if (res.status >= 500 && json === undefined) throw new Error(`Octavo Cloud is not responding right now (HTTP ${res.status}). Try again in a few minutes.`)
-    if (res.status >= 400) throw new Error((json as { error?: string } | undefined)?.error ?? `HTTP ${res.status}`)
-    if (json === undefined) throw new Error('Octavo Cloud sent an unexpected answer. Check the Server setting, or try again.')
+    if (res.status >= 400) {
+      const body = json && typeof json === 'object' ? json as Record<string, unknown> : undefined
+      throw new CloudHttpError(res.status, body, typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`)
+    }
+    if (json === undefined) throw new Error('Octavo sent an unexpected answer. Check the Server setting, or try again.')
+    this.noteTrial((json as { trial?: TrialReply } | undefined)?.trial)
     return json as T
   }
+
+  // ───────────────────────── Octavo Pro: free tries ─────────────────────────
+
+  /**
+   * Before a Pro feature: signed out → "Try … free" and sign in; the plan includes it or tries are left → go (the
+   * server counts the try); otherwise the upgrade card. An older server that sends no `trials` gets today's rule.
+   */
+  async requirePro(f: ProFeature): Promise<boolean> {
+    if (!this.signedIn) {
+      if ((await new ProModal(this.app, f, 'sign-in').result()) !== 'sign-in') return false
+      await this.signIn()
+      if (!this.signedIn) return false
+    }
+    await this.refresh().catch(() => null)
+    const d = decide(f, { signedIn: true, tier: this.ent?.tier ?? this.me?.tier, trials: this.me?.trials })
+    if (d.kind === 'go') return true
+    if (d.kind === 'upgrade') await this.showUpgrade(f, d.reason)
+    return false
+  }
+
+  /** The server refused a Pro feature: mark its tries used and show the upgrade card. True when handled. */
+  async handleProError(e: unknown, f: ProFeature): Promise<boolean> {
+    if (!(e instanceof CloudHttpError) || !e.proBlocked) return false
+    const ended = !!e.body?.trialEnded
+    if (ended && this.me) {
+      const limit = Number((e.body?.trial as { limit?: number } | undefined)?.limit ?? this.me.trials?.limit ?? 4)
+      this.me.trials = { limit, features: { ...this.me.trials?.features, [f]: { used: limit, left: 0 } } }
+    }
+    await this.showUpgrade(f, ended ? 'trial-ended' : 'not-in-plan')
+    return true
+  }
+
+  private async showUpgrade(f: ProFeature, reason: 'trial-ended' | 'not-in-plan') {
+    const choice = await new ProModal(this.app, f, reason).result()
+    if (choice === 'buy') await this.checkout(f === 'ai' ? 'cloud_ai_monthly' : 'cloud_monthly').catch(e => new Notice(`Octavo: ${(e as Error).message}`))
+    else if (choice === 'free') this.plugin.useFreePath(f)
+  }
+
+  /** After an answer that ran on a free try: keep the count, and say it once (never while reading). */
+  private noteTrial(t: TrialReply | undefined) {
+    if (!t?.feature) return
+    if (this.me) this.me.trials = { limit: t.limit, features: { ...this.me.trials?.features, [t.feature]: { used: t.used, left: t.left } } } satisfies Trials
+    if (t.counted) new Notice(trialNotice(t.feature, t.left, t.limit), 6000)
+  }
+
+  /** Whether Pro + AI is on sale (so AI tries are offered): from /v1/me, or the public offer endpoint when signed out. */
+  private publicAiForSale: boolean | undefined
+  async aiForSale(): Promise<boolean | undefined> {
+    if (this.me && typeof this.me.aiForSale === 'boolean') return this.me.aiForSale
+    if (this.publicAiForSale === undefined) {
+      this.publicAiForSale = await this.api<{ aiForSale?: boolean }>('/v1/billing/offer').then(r => r.aiForSale).catch(() => undefined)
+    }
+    return this.publicAiForSale
+  }
+  /** The last known answer, without asking (for badges). */
+  get aiForSaleKnown(): boolean | undefined { return this.me?.aiForSale ?? this.publicAiForSale }
 
   /** Refresh and verify the entitlement token (signature checked offline with WebCrypto). */
   async refresh(): Promise<Entitlement | null> {
@@ -78,9 +151,9 @@ export class CloudClient {
     await this.plugin.saveSettings()
   }
 
-  /** Octavo AI (Cloud + AI): one JSON request through requestUrl, no streaming. Server errors are user-readable. */
+  /** Octavo AI (Pro + AI, or a free try): one JSON request through requestUrl, no streaming. Server errors are user-readable. */
   async ai(feature: AiFeature, input: AiInput): Promise<HostedReply> {
-    if (!this.signedIn) throw new Error('Sign in to Octavo Cloud (Settings → Octavo → Cloud) to use Octavo AI.')
+    if (!this.signedIn) throw new Error('Sign in under Settings → Octavo Reader → Pro to use Octavo AI.')
     const req = hostedRequest(feature, input, this.plugin.settings.ai.allowFallback !== false)
     const r = await this.api<HostedReply>(req.path, { method: req.method, body: req.body })
     if (this.me && typeof r.creditsLeft === 'number') this.me.ai = { creditsLeft: r.creditsLeft, resetsAt: this.me.ai?.resetsAt ?? '' }
@@ -122,10 +195,10 @@ export class CloudClient {
     window.open(r.url)
   }
 
-  /** Email me when Cloud + AI launches. */
+  /** Email me when Pro + AI launches. */
   async notifyAi() {
     await this.api('/v1/notify', { method: 'POST', body: JSON.stringify({ email: this.s.email, topic: 'ai' }) })
-    new Notice(`Thanks! We'll email ${this.s.email} when Cloud + AI launches.`)
+    new Notice(`Thanks! We'll email ${this.s.email} when Pro + AI launches.`)
   }
 
   /** Download everything Octavo Cloud stores about this account as JSON into the vault. */
@@ -153,21 +226,30 @@ export class CloudClient {
     return true
   }
 
-  private requireCloud(): boolean {
-    if (!this.signedIn) { new Notice('Sign in to Octavo Cloud first, in Octavo Reader settings.'); return false }
-    if (!hasCloud(this.ent?.tier)) { new Notice('This needs an Octavo Cloud plan.'); return false }
-    return true
+  /**
+   * Upload a vault book, then (after confirmation) replace it with a stub to free vault/sync space. A book uploaded on
+   * a free try is never replaced: tried books are deleted 90 days after the last one, so the vault copy must stay.
+   */
+  async uploadBook(file: TFile): Promise<void> {
+    if (!(await this.requirePro('library'))) return
+    const id = await this.upload(file, 'library')
+    if (!id) return
+    if (!unlocks(this.ent?.tier, 'library')) { new Notice(`“${file.basename}” is in your Cloud library. The copy in your vault stays as it is.`); return }
+    const data = await this.app.vault.readBinary(file)
+    const sha = await sha256Hex(data)
+    new ConfirmModal(this.app, 'Free up space?', `“${file.name}” is safely in your cloud library. Replace the vault copy with a small placeholder? Links and highlights keep working; the book downloads when you open it on another device.`, async () => {
+      await this.app.vault.modify(file, makeStub({ id, size: data.byteLength, title: file.basename, sha256: sha }))
+      new Notice('Book moved to Octavo Cloud')
+    }).open()
   }
 
-  /** Upload a vault book, then (after confirmation) replace it with a stub to free vault/sync space. */
-  async uploadBook(file: TFile): Promise<void> {
-    await this.refresh().catch(() => null)
-    if (!this.requireCloud()) return
+  /** Sends a vault book to the Cloud library; for OCR, marked so the server counts an OCR try, not a library one. */
+  private async upload(file: TFile, purpose: 'library' | 'ocr'): Promise<string | null> {
     const data = await this.app.vault.readBinary(file)
-    const sha = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), b => b.toString(16).padStart(2, '0')).join('')
+    const sha = await sha256Hex(data)
     const notice = new Notice(`Uploading ${file.name}…`, 0)
     try {
-      const up = await this.api<{ id: string; putUrl: string | null; duplicate?: boolean }>('/v1/library/upload', { method: 'POST', body: JSON.stringify({ filename: file.name, size: data.byteLength, sha256: sha, title: file.basename, format: file.extension }) })
+      const up = await this.api<{ id: string; putUrl: string | null; duplicate?: boolean }>('/v1/library/upload', { method: 'POST', body: JSON.stringify({ filename: file.name, size: data.byteLength, sha256: sha, title: file.basename, format: file.extension, ...(purpose === 'ocr' ? { for: 'ocr' } : {}) }) })
       // the same book is already in the cloud (moved before, or from another device): reuse it
       if (!up.duplicate) {
         if (!up.putUrl) throw new Error('Upload failed (no upload address)')
@@ -177,11 +259,12 @@ export class CloudClient {
       }
       await bookCache.put(up.id, new Blob([data]))
       notice.hide()
-      new ConfirmModal(this.app, 'Free up space?', `“${file.name}” is safely in your cloud library. Replace the vault copy with a small placeholder? Links and highlights keep working; the book downloads when you open it on another device.`, async () => {
-        await this.app.vault.modify(file, makeStub({ id: up.id, size: data.byteLength, title: file.basename, sha256: sha }))
-        new Notice('Book moved to Octavo Cloud')
-      }).open()
-    } catch (e) { notice.hide(); new Notice(`Octavo Cloud: ${(e as Error).message}`) }
+      return up.id
+    } catch (e) {
+      notice.hide()
+      if (!(await this.handleProError(e, purpose))) new Notice(`Octavo: ${(e as Error).message}`)
+      return null
+    }
   }
 
   /** If `file` is a cloud stub, return the real book (device cache first, then download). */
@@ -220,8 +303,9 @@ export class CloudClient {
   }
 
   /** Neural read-aloud: returns a playable URL (cached server-side by text+voice). */
-  async tts(text: string, voice: string, signal?: { cancelled: boolean }): Promise<string> {
-    const r = await this.api<{ status: string; url?: string; job?: string }>('/v1/tts', { method: 'POST', body: JSON.stringify({ text, voice }) })
+  async tts(text: string, voice: string, signal?: { cancelled: boolean }, chapter?: string): Promise<string> {
+    // the chapter key lets the server count one free try per chapter of natural voices
+    const r = await this.api<{ status: string; url?: string; job?: string }>('/v1/tts', { method: 'POST', body: JSON.stringify({ text, voice, ...(chapter ? { chapter } : {}) }) })
     if (r.url) return r.url
     for (let i = 0; i < 240 && !signal?.cancelled; i++) {
       await new Promise(res => window.setTimeout(res, i < 10 ? 400 : 1000))
@@ -233,18 +317,41 @@ export class CloudClient {
   }
 
   async requestOcr(file: TFile): Promise<void> {
-    await this.refresh().catch(() => null)
-    if (!this.requireCloud()) return
+    if (!(await this.requirePro('ocr'))) return
     const stub = file.stat.size <= STUB_MAX ? parseStub(await this.app.vault.read(file)) : null
-    if (!stub) { new Notice('Move the PDF to Octavo Cloud first, then run OCR.'); return }
-    await this.api(`/v1/library/${stub.id}/ocr`, { method: 'POST', body: '{}' })
-    const c = this.plugin.settings.cloud
-    if (!c.ocrPending?.includes(stub.id)) { c.ocrPending = [...(c.ocrPending ?? []), stub.id]; await this.plugin.saveSettings() }
-    new Notice('OCR queued — you’ll get a searchable copy in your cloud library.')
+    if (!stub) { await this.ocrVaultPdf(file); return }
+    if (await this.queueOcr(stub.id)) new Notice('OCR queued. You’ll get a searchable copy in your Cloud library.')
   }
 
+  /**
+   * OCR runs only on a book in the Cloud library. A PDF in the vault is copied there (no placeholder offered, the vault
+   * file untouched, so its book id, layout and theme stay) and the copy is made searchable: one OCR try, not a library one.
+   */
+  private async ocrVaultPdf(file: TFile) {
+    const id = await this.upload(file, 'ocr')
+    if (!id) return
+    if (await this.queueOcr(id)) new Notice('OCR queued. The searchable copy will be in your Cloud library; the PDF in your vault stays as it is.')
+  }
+
+  private async queueOcr(bookId: string): Promise<boolean> {
+    try { await this.api(`/v1/library/${bookId}/ocr`, { method: 'POST', body: '{}' }) } catch (e) {
+      if (!(await this.handleProError(e, 'ocr'))) new Notice(`Octavo: ${(e as Error).message}`)
+      return false
+    }
+    const c = this.plugin.settings.cloud
+    if (!c.ocrPending?.includes(bookId)) { c.ocrPending = [...(c.ocrPending ?? []), bookId]; await this.plugin.saveSettings() }
+    return true
+  }
+
+  /** Make a PDF searchable: OCR runs on a book in the Cloud library (a placeholder's book, or a copy of a vault PDF). */
+  async makeSearchable(file: TFile): Promise<void> { await this.requestOcr(file) }
+
+  /**
+   * Browsing needs only sign-in, never Pro or a try: a reader whose plan lapsed, or whose library tries are used, can
+   * still reach the books kept for them (the searchable copy of a PDF, emailed books). Uploading is the Pro action.
+   */
   async browse(): Promise<void> {
-    if (!this.signedIn) return this.signIn()
+    if (!this.signedIn) { await this.signIn(); if (!this.signedIn) return }
     const books = await this.api<{ books: CloudBook[] }>('/v1/library').then(r => r.books).catch(e => { new Notice((e as Error).message); return null })
     if (books) new CloudLibraryModal(this.app, this, books).open()
   }
@@ -320,13 +427,18 @@ export class CloudClient {
     return true
   }
 
-  renderSettings(c: HTMLElement, redraw: () => void) {
+  /**
+   * The account part of the Pro tab: sign in, or the plan with sign out, usage, and the plans to buy or manage. Calls
+   * `onMe` once /v1/me has answered, so the feature rows can show the free uses left.
+   */
+  renderAccount(c: HTMLElement, redraw: () => void, onMe?: () => void) {
     if (!this.signedIn) {
-      new Setting(c).setName('Account').setDesc('Sign in with your email, no password.')
+      new Setting(c).setName('Account').setDesc('Sign in with your email, no password. Free tries need an Octavo account, so they count the same on every device.')
         .addButton(b => b.setButtonText('Sign in').setCta().onClick(async () => { await this.signIn(); redraw() }))
+      this.renderUpgrade(c.createDiv())
       return
     }
-    const fail = (e: unknown) => new Notice(`Octavo Cloud: ${(e as Error).message}`)
+    const fail = (e: unknown) => new Notice(`Octavo: ${(e as Error).message}`)
     const st = new Setting(c).setName(this.s.email || 'Signed in').setDesc('Checking plan…')
     st.addButton(b => b.setButtonText('Sign out').onClick(async () => { await this.signOut(); redraw() }))
     const usage = c.createDiv({ cls: 'octavo-account-usage' })
@@ -341,17 +453,16 @@ export class CloudClient {
       else new Setting(manage).setName('Manage subscription').setDesc('Cancel, change card or switch between monthly and yearly.')
         .addButton(b => b.setButtonText('Manage subscription').onClick(() => this.manageSubscription().catch(fail)))
       if (ent?.tier === 'cloud' || ent?.tier === 'founder') this.renderAiUpgrade(manage, !!me?.aiForSale)
-    }).catch(e => st.setDesc(`Could not reach Octavo Cloud: ${(e as Error).message}`))
-    new Setting(c).setName('Cloud library').setDesc('Browse books stored in your cloud library.')
-      .addButton(b => b.setButtonText('Browse').onClick(() => void this.browse()))
+      onMe?.()
+    }).catch(e => st.setDesc(`Could not reach Octavo: ${(e as Error).message}`))
+  }
+
+  /** The tools part of the Pro tab: device cache, your data, sign out everywhere, delete account, server. */
+  renderTools(c: HTMLElement, redraw: () => void) {
+    const fail = (e: unknown) => new Notice(`Octavo: ${(e as Error).message}`)
+    if (!this.signedIn) { this.renderServer(c, redraw); return }
     new Setting(c).setName('Device cache').setDesc('Cloud books you opened are cached on this device only.')
       .addButton(b => b.setButtonText('Clear cache').onClick(async () => { await bookCache.clear(); new Notice('Cache cleared') }))
-    new Setting(c).setName('KOReader sync').setDesc(`Point KOReader's progress sync at ${this.s.apiBase.replace(/\/$/, '')}/kosync with your Octavo email and a sync password.`)
-      .addButton(b => b.setButtonText('Set sync password').onClick(async () => {
-        const pw = await new TextPromptModal(this.app, 'KOReader sync password', '', 'Choose a password for KOReader').result()
-        if (!pw) return
-        try { await this.api('/v1/kosync/password', { method: 'POST', body: JSON.stringify({ password: pw }) }); new Notice('KOReader sync is ready') } catch (e) { fail(e) }
-      }))
     new Setting(c).setName('Your data').setDesc('Save a copy of everything Octavo Cloud stores about you (JSON) into this vault, under Octavo/.')
       .addButton(b => b.setButtonText('Export my data').onClick(async () => {
         b.setDisabled(true)
@@ -360,8 +471,20 @@ export class CloudClient {
       }))
     new Setting(c).setName('Sign out everywhere').setDesc('Ends every Octavo Cloud session on all your devices, including this one.')
       .addButton(b => b.setButtonText('Sign out everywhere').onClick(async () => { try { await this.signOutEverywhere(); redraw() } catch (e) { fail(e) } }))
-    new Setting(c).setName('Delete account').setDesc('Permanently delete your Octavo Cloud account and cloud library. Your vault is not touched.')
+    new Setting(c).setName('Delete account').setDesc('Permanently delete your Octavo Cloud account and Cloud library. Your vault is not touched.')
       .addButton(b => destructive(b.setButtonText('Delete account')).onClick(async () => { try { if (await this.deleteAccount()) redraw() } catch (e) { fail(e) } }))
+    this.renderServer(c, redraw)
+  }
+
+  /** KOReader sync: set the sync password KOReader signs in with. */
+  async setKoreaderPassword() {
+    if (!(await this.requirePro('koreader'))) return
+    const pw = await new TextPromptModal(this.app, 'KOReader sync password', '', 'Choose a password for KOReader').result()
+    if (!pw) return
+    try { await this.api('/v1/kosync/password', { method: 'POST', body: JSON.stringify({ password: pw }) }); new Notice('KOReader sync is ready') } catch (e) { if (!(await this.handleProError(e, 'koreader'))) new Notice(`Octavo: ${(e as Error).message}`) }
+  }
+
+  private renderServer(c: HTMLElement, redraw: () => void) {
     // your sign-in belongs to the server it came from: a new server means signing in again, so the token is never sent elsewhere
     new Setting(c).setName('Server').setDesc('Changing it signs you out.').addText(t => {
       t.setValue(this.s.apiBase)
@@ -392,28 +515,32 @@ export class CloudClient {
     }
   }
 
+  /** Plans to buy (design v7, screen 9; plan names decided: Octavo Pro and Pro + AI). */
   private renderUpgrade(el: HTMLElement) {
-    const fail = (e: unknown) => new Notice(`Octavo Cloud: ${(e as Error).message}`)
-    new Setting(el).setName('Octavo Cloud').setDesc('$4/month or $36/year. 25 GB library, 500 OCR pages and 300 voice minutes a month, KOReader sync.')
-      .addButton(b => b.setButtonText('Yearly').setCta().onClick(() => this.checkout('cloud_yearly').catch(fail)))
-      .addButton(b => b.setButtonText('Monthly').onClick(() => this.checkout('cloud_monthly').catch(fail)))
-    new Setting(el).setName('Founder (lifetime)').setDesc('$79.99 once. Octavo Cloud for life with a 10 GB library, same OCR and voice limits.')
-      .addButton(b => b.setButtonText('Become a founder').onClick(() => this.checkout('founder').catch(fail)))
+    const fail = (e: unknown) => new Notice(`Octavo: ${(e as Error).message}`)
+    const signedIn = this.signedIn
+    const buy = (plan: CheckoutPlan) => (signedIn ? this.checkout(plan) : this.signIn().then(() => (this.signedIn ? this.checkout(plan) : undefined))).catch(fail)
+    new Setting(el).setName('Octavo Pro').setDesc('$4 a month or $36 a year. Cancel any time. Cloud library (25 GB), 500 OCR pages and 300 voice minutes a month, the Send to Octavo inbox and KOReader sync.')
+      .addButton(b => b.setButtonText('Yearly').setCta().onClick(() => void buy('cloud_yearly')))
+      .addButton(b => b.setButtonText('Monthly').onClick(() => void buy('cloud_monthly')))
+    new Setting(el).setName('Founder (lifetime)').setDesc('$79.99 once. Octavo Pro for life with a 10 GB library, the same OCR and voice limits.')
+      .addButton(b => b.setButtonText('Become a founder').onClick(() => void buy('founder')))
     this.renderAiUpgrade(el, !!this.me?.aiForSale)
   }
 
-  /** Cloud + AI: buyable once the server has it on sale, otherwise "Notify me". */
+  /** Pro + AI: buyable once the server has it on sale, otherwise "Notify me". */
   private renderAiUpgrade(el: HTMLElement, forSale: boolean) {
-    const fail = (e: unknown) => new Notice(`Octavo Cloud: ${(e as Error).message}`)
+    const fail = (e: unknown) => new Notice(`Octavo: ${(e as Error).message}`)
     if (!forSale) {
-      new Setting(el).setName('Cloud + AI').setDesc('Coming soon. Ask and explain passages, chapter summaries and flashcards, no API key needed.')
-        .addButton(b => b.setButtonText('Notify me').onClick(() => this.notifyAi().catch(fail)))
+      new Setting(el).setName('Pro + AI').setDesc('Coming soon. Ask and explain passages, chapter summaries, “Think with” and flashcards, no API key needed.')
+        .addButton(b => b.setButtonText('Notify me').onClick(() => (this.signedIn ? this.notifyAi() : this.signIn().then(() => (this.signedIn ? this.notifyAi() : undefined))).catch(fail)))
       return
     }
-    new Setting(el).setName('Cloud + AI').setDesc('Everything in Octavo Cloud, plus Octavo AI: explain and ask about passages, summaries, chapter notes and flashcards. No API key needed.')
+    new Setting(el).setName('Pro + AI').setDesc('$9.99 a month or $84 a year. Cancel any time. Everything in Octavo Pro, plus Octavo AI: “Ask”, “Summarise”, “Think with”, chapter summaries and suggested questions, with no API key.')
       .addButton(b => b.setButtonText('Yearly').setCta().onClick(() => this.checkout('cloud_ai_yearly').catch(fail)))
       .addButton(b => b.setButtonText('Monthly').onClick(() => this.checkout('cloud_ai_monthly').catch(fail)))
   }
+
 }
 
 class ConfirmModal extends Modal {
@@ -457,4 +584,8 @@ class CloudLibraryModal extends Modal {
     }
   }
   onClose() { this.contentEl.empty() }
+}
+
+async function sha256Hex(data: ArrayBuffer): Promise<string> {
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), b => b.toString(16).padStart(2, '0')).join('')
 }

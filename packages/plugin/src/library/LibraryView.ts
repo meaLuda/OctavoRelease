@@ -1,4 +1,4 @@
-import { ItemView, Menu, Notice, TFile, WorkspaceLeaf, moment, normalizePath, setIcon, loadPdfJs, debounce } from 'obsidian'
+import { ItemView, Menu, Notice, Platform, TFile, WorkspaceLeaf, moment, normalizePath, setIcon, loadPdfJs, debounce, type ViewStateResult } from 'obsidian'
 import { besideLeaf, canPopout } from '../platform'
 import { cleanBookName, isJunkTitle, normalizeAuthors, tidyTitle } from '@octavo/shared'
 import { makeBook, type Book } from '@octavo/foliate/view.js'
@@ -11,18 +11,25 @@ import { openPdfDocument } from '../pdf/source'
 import type { PdfjsLibModule } from '../pdf/pdfjs'
 import { propText } from './dedupe'
 import {
-  FACETS, FACET_LABEL, collectionEdit, describeFilter, emptyFilter, facetCount, facetValues, isEmptyFilter, makeSmartCollection,
-  matchesFilter, normalizeFilter, renameCollectionInSmart, seriesOf, tagsOf, toggleFacet, type Facet, type LibFilter,
+  FACETS, FACET_LABEL, collectionEdit, describeFilter, emptyFilter, facetCount, facetValues, folderLine, folderShelves, folderShelfLabel, inFolder,
+  isEmptyFilter, makeSmartCollection, matchesFilter, moveItem, normalizeFilter, renameCollectionInSmart, seriesOf, tagsOf, toggleFacet, upNextOrder,
+  type Facet, type LibFilter,
 } from './organise'
-import { ConfirmModal, FacetSuggestModal, onContextOrLongPress } from './filterUi'
+import { FolderSuggestModal, RateModal } from './libraryModals'
+import { proBadge } from '../cloud/proUi'
+import { FacetSuggestModal, onContextOrLongPress } from './filterUi'
+import { askToConfirm } from '../compat'
 import { FolderPickModal } from './FolderPickModal'
+import { renameShelfKey } from './pathKeys'
 
 export const LIBRARY_VIEW = 'octavo-library'
+/** This device's last Library shelf (app.saveLocalStorage is per vault). */
+const SHELF_KEY = 'octavo-library-shelf'
 
 /** A cover placeholder remembers its book until the cover is extracted. */
 type ItemEl = Element & { __item?: BookItem }
 
-type Shelf = 'all' | 'reading' | 'want' | 'finished' | 'new' | `c:${string}` | `s:${string}`
+type Shelf = 'all' | 'reading' | 'want' | 'finished' | 'new' | `c:${string}` | `s:${string}` | `f:${string}`
 
 interface BookItem {
   file: TFile
@@ -38,6 +45,8 @@ interface BookItem {
   tags: string[]
   series?: string
   highlights: number
+  /** 1 to 5, from the note's `rating`; 0 = not rated */
+  rating: number
   cover: string | null // resource URL or blob URL
   format: string
   cloud: boolean
@@ -63,14 +72,35 @@ export class LibraryView extends ItemView {
   private io: IntersectionObserver | null = null
   private bodyEl!: HTMLElement
   private refreshSoon = debounce(() => this.refresh(), 400, true)
+  /** Select mode: a plain click ticks a book (Cmd/Ctrl-click still opens it in a new tab). Paths of the ticked books. */
+  private selecting = false
+  private selected = new Set<string>()
+  /** The shelf was set by the workspace (setState); otherwise a fresh Library starts from this device's last shelf. */
+  private shelfRestored = false
 
   constructor(leaf: WorkspaceLeaf, private plugin: OctavoPlugin) { super(leaf) }
   getViewType() { return LIBRARY_VIEW }
+
+  // The shelf is part of the view's state (kept with the workspace layout) and, per device, in local storage.
+  getState(): Record<string, unknown> { return { ...super.getState(), shelf: this.shelf } }
+  async setState(state: unknown, result: ViewStateResult): Promise<void> {
+    const shelf = (state as { shelf?: unknown } | null)?.shelf
+    if (typeof shelf === 'string' && shelf) { this.shelf = shelf as Shelf; this.shelfRestored = true }
+    await super.setState(state, result)
+    if (this.bodyEl) this.render()
+  }
+  private setShelf(id: Shelf) {
+    this.shelf = id
+    this.app.saveLocalStorage(SHELF_KEY, id)
+    this.app.workspace.requestSaveLayout()
+    this.render()
+  }
   getDisplayText() { return 'Library' }
   getIcon() { return 'octavo' }
 
   async onOpen() {
     await this.plugin.ready
+    if (!this.shelfRestored) { const saved: unknown = this.app.loadLocalStorage(SHELF_KEY); if (typeof saved === 'string' && saved) this.shelf = saved as Shelf }
     this.contentEl.empty()
     this.contentEl.addClass('octavo-library')
     this.bodyEl = this.contentEl.createDiv({ cls: 'octavo-lib' })
@@ -85,6 +115,12 @@ export class LibraryView extends ItemView {
     this.registerEvent(this.app.vault.on('rename', () => this.refreshSoon()))
     this.refresh()
     FolderPickModal.maybeAsk(this.plugin, () => this.refresh())
+  }
+
+  /** A folder was renamed in the vault: a folder shelf on it (or under it) follows. */
+  folderRenamed(from: string, to: string) {
+    const next = renameShelfKey(this.shelf, from, to) as Shelf
+    if (next !== this.shelf) { this.shelf = next; this.refreshSoon() }
   }
 
   async onClose() {
@@ -152,6 +188,7 @@ export class LibraryView extends ItemView {
         tags: tagsOf(fm.tags),
         series: seriesOf(fm.series),
         highlights: Number(fm.highlights) || 0,
+        rating: Math.max(0, Math.min(5, Math.round(Number(fm.rating) || 0))),
         cover: coverFile ? this.app.vault.getResourcePath(coverFile) : null,
         format: f.extension,
         cloud: this.isStub(f),
@@ -194,9 +231,19 @@ export class LibraryView extends ItemView {
       const o = sort.createEl('option', { text: l, value: v }); if (v === lib.sort) o.selected = true
     }
     sort.onchange = () => { lib.sort = sort.value as typeof lib.sort; void this.plugin.saveSettings(); this.renderShelf(grid) }
-    const modeBtn = tools.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': lib.mode === 'grid' ? 'List view' : 'Grid view' } })
-    setIcon(modeBtn, lib.mode === 'grid' ? 'list' : 'layout-grid')
-    modeBtn.onclick = () => { lib.mode = lib.mode === 'grid' ? 'list' : 'grid'; void this.plugin.saveSettings(); this.render() }
+    // Grid | Compact | List (design v7, screen 8)
+    const views = tools.createDiv({ cls: 'octavo-seg octavo-lib-views', attr: { role: 'group', 'aria-label': 'View' } })
+    for (const [v, l] of [['grid', 'Grid'], ['compact', 'Compact'], ['list', 'List']] as const) {
+      const b = views.createEl('button', { text: l, cls: lib.mode === v ? 'is-active' : '', attr: { 'aria-pressed': String(lib.mode === v) } })
+      b.onclick = () => { lib.mode = v; void this.plugin.saveSettings(); this.render() }
+    }
+    const sel = tools.createEl('button', { cls: `octavo-lib-select${this.selecting ? ' is-active' : ''}`, text: this.selecting ? 'Done' : 'Select' })
+    sel.onclick = () => this.toggleSelecting()
+    const cloudLib = tools.createEl('button', { cls: 'octavo-lib-cloudlib', attr: { 'aria-label': 'Cloud library' } })
+    setIcon(cloudLib.createSpan({ cls: 'octavo-lib-chip-icon' }), 'book-open')
+    cloudLib.createSpan({ text: 'Cloud library' })
+    if (this.plugin.proBadgeShown('library')) proBadge(cloudLib)
+    cloudLib.onclick = () => void this.plugin.cloudLibrary()
     const add = tools.createEl('button', { cls: 'mod-cta octavo-lib-add', text: 'Add books' })
     add.onclick = () => void this.addBooks()
 
@@ -231,7 +278,9 @@ export class LibraryView extends ItemView {
       }
     }
 
-    // shelves
+    if (!this.query && this.shelf === 'all') this.renderBoxes(root)
+
+    // shelves: status, then folders (design v7: All · Reading · Not started · Finished | folders), then collections
     const chips = root.createDiv({ cls: 'octavo-lib-chips', attr: { role: 'tablist' } })
     const count = (f: (i: BookItem) => boolean) => this.items.filter(f).length
     const shelves: Array<[Shelf, string, number]> = [
@@ -241,31 +290,60 @@ export class LibraryView extends ItemView {
       ['new', 'Not started', count(i => i.status === 'new')],
       ['finished', 'Finished', count(i => i.status === 'finished')],
     ]
+    const folders = lib.folderShelves ? folderShelves(this.items, lib.folders) : []
+    if (this.shelf.startsWith('f:') && !folders.some(f => f.key === this.shelf)) this.shelf = 'all'
     const cols = [...new Set(this.items.flatMap(i => i.collections))].sort()
     for (const c of cols) shelves.push([`c:${c}`, c, count(i => i.collections.includes(c))])
     const smart = lib.smart ?? []
     if (this.shelf.startsWith('s:') && !smart.some(x => `s:${x.id}` === this.shelf)) this.shelf = 'all'
     for (const x of smart) shelves.push([`s:${x.id}`, x.name, count(i => matchesFilter(i, x.filter))])
-    for (const [id, label, n] of shelves) {
-      if (n === 0 && id !== 'all' && !id.startsWith('c:') && !id.startsWith('s:') && id !== this.shelf) continue
-      const kind = id.startsWith('c:') ? ' is-collection' : id.startsWith('s:') ? ' is-smart' : ''
-      const b = chips.createEl('button', { cls: `octavo-lib-chip${this.shelf === id ? ' is-active' : ''}${kind}`, attr: { role: 'tab', 'aria-selected': String(this.shelf === id), 'data-shelf': id } })
-      if (id.startsWith('c:')) setIcon(b.createSpan({ cls: 'octavo-lib-chip-icon' }), 'folder-heart')
-      if (id.startsWith('s:')) setIcon(b.createSpan({ cls: 'octavo-lib-chip-icon' }), 'sparkles')
+    const chip = (id: Shelf, label: string, n: number, icon?: string, title?: string) => {
+      const kind = id.startsWith('c:') ? ' is-collection' : id.startsWith('s:') ? ' is-smart' : id.startsWith('f:') ? ' is-folder' : ''
+      const b = chips.createEl('button', { cls: `octavo-lib-chip${this.shelf === id ? ' is-active' : ''}${kind}`, attr: { role: 'tab', 'aria-selected': String(this.shelf === id), 'data-shelf': id, ...(title ? { title } : {}) } })
+      if (icon) setIcon(b.createSpan({ cls: 'octavo-lib-chip-icon' }), icon)
       b.createSpan({ text: label })
       b.createSpan({ cls: 'octavo-lib-chip-n', text: String(n) })
-      b.onclick = () => { this.shelf = id; this.render() }
+      b.onclick = () => this.setShelf(id)
       if (id.startsWith('c:')) onContextOrLongPress(b, e => this.collectionMenu(id.slice(2), e))
       if (id.startsWith('s:')) onContextOrLongPress(b, e => this.smartMenu(id.slice(2), e))
     }
+    for (const [id, label, n] of shelves.slice(0, 5)) {
+      // Want to read lives in the Up next box now; its chip shows only while it is the open shelf
+      if (id === 'want' && this.shelf !== 'want') continue
+      if (n === 0 && id !== 'all' && id !== this.shelf) continue
+      chip(id, label, n, id === 'finished' ? 'check' : undefined)
+    }
+    if (folders.length) {
+      chips.createSpan({ cls: 'octavo-lib-chip-sep', attr: { 'aria-hidden': 'true' } })
+      for (const f of folders) chip(f.key, f.label, f.count, 'folder', f.path)
+    }
+    for (const [id, label, n] of shelves.slice(5)) chip(id, label, n, id.startsWith('c:') ? 'folder-heart' : 'sparkles')
     const newCol = chips.createEl('button', { cls: 'octavo-lib-chip is-ghost', attr: { 'aria-label': 'New collection' } })
     setIcon(newCol, 'plus')
     newCol.onclick = () => void this.newCollection(cols)
+    const hide = chips.createEl('label', { cls: 'octavo-lib-hidefinished' })
+    const cb = hide.createEl('input', { attr: { type: 'checkbox', 'aria-label': 'Hide finished' } })
+    cb.checked = lib.hideFinished
+    hide.createSpan({ text: 'Hide finished' })
+    cb.onchange = () => { lib.hideFinished = cb.checked; void this.plugin.saveSettings(); this.render() }
+
+    // "Books › Business · 3 books, 1 of them in Investment"
+    if (this.shelf.startsWith('f:')) {
+      const path = this.shelf.slice(2)
+      const fl = folderLine(this.items, path)
+      const line = root.createDiv({ cls: 'octavo-lib-folderline' })
+      setIcon(line.createSpan({ cls: 'octavo-lib-chip-icon' }), 'folder')
+      const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+      if (parent) { line.createSpan({ text: parent.split('/').map(folderShelfLabel).join(' › ') }); setIcon(line.createSpan({ cls: 'octavo-lib-chip-icon' }), 'chevron-right') }
+      line.createEl('b', { text: folderShelfLabel(path.split('/').pop() ?? path) })
+      const inSubs = fl.sub.reduce((n, x) => n + x.count, 0)
+      line.createSpan({ text: ` · ${fl.count} book${fl.count === 1 ? '' : 's'}${inSubs ? `, ${inSubs} of them in ${fl.sub.map(x => folderShelfLabel(x.name)).join(', ')}` : ''}` })
+    }
 
     this.renderFilterBar(root)
 
-    const grid = root.createDiv({ cls: `octavo-lib-grid is-${lib.mode}` })
-    grid.setCssProps({ '--card': `${lib.size}px` })
+    const grid = root.createDiv({ cls: `octavo-lib-grid is-${lib.mode === 'list' ? 'list' : 'grid'}${lib.mode === 'compact' ? ' is-compact' : ''}${this.selecting ? ' is-selecting' : ''}` })
+    grid.setCssProps({ '--card': `${lib.mode === 'compact' ? Math.round(lib.size * 0.62) : lib.size}px` })
     this.renderShelf(grid)
 
     if (lib.mode === 'grid') {
@@ -275,6 +353,164 @@ export class LibraryView extends ItemView {
       minus.onclick = () => { lib.size = Math.max(100, lib.size - 20); grid.setCssProps({ '--card': `${lib.size}px` }); void this.plugin.saveSettings() }
       plus.onclick = () => { lib.size = Math.min(260, lib.size + 20); grid.setCssProps({ '--card': `${lib.size}px` }); void this.plugin.saveSettings() }
     }
+    if (this.selecting) this.renderBulkBar(root)
+  }
+
+  // ───────────────────────── pinned, Up next, select ─────────────────────────
+
+  private byPath(path: string) { return this.items.find(i => i.path === path) }
+
+  /** The "Want to read" books in the reader's order (Up next). */
+  private upNext(): BookItem[] {
+    const want = this.items.filter(i => i.status === 'want').map(i => i.path)
+    return upNextOrder(want, this.plugin.settings.library.upNext).map(p => this.byPath(p)!).filter(Boolean)
+  }
+
+  /** Pinned and Up next, side by side above the shelves (design v7, screen 8). */
+  private renderBoxes(root: HTMLElement) {
+    const lib = this.plugin.settings.library
+    const pinned = lib.pinned.map(p => this.byPath(p)).filter((x): x is BookItem => !!x)
+    const queue = this.upNext()
+    if (!pinned.length && !queue.length) return
+    const two = root.createDiv({ cls: 'octavo-lib-boxes' })
+    if (pinned.length) {
+      const box = two.createDiv({ cls: 'octavo-lib-box' })
+      const h = box.createDiv({ cls: 'octavo-lib-box-title' }); setIcon(h.createSpan({ cls: 'octavo-lib-chip-icon' }), 'pin'); h.createSpan({ text: 'Pinned' })
+      const list = box.createDiv({ cls: 'octavo-lib-pinned' })
+      for (const it of pinned) {
+        const card = list.createDiv({ cls: 'octavo-lib-pcard', attr: { role: 'button', tabindex: '0' } })
+        this.coverEl(card.createDiv({ cls: 'octavo-lib-pcover' }), it)
+        const info = card.createDiv({ cls: 'octavo-lib-pinfo' })
+        info.createEl('b', { text: it.title })
+        if (it.author) info.createSpan({ text: it.author })
+        if (it.progress > 0) info.createDiv({ cls: 'octavo-lib-bar' }).setCssProps({ '--p': `${it.progress * 100}%` })
+        info.createSpan({ text: it.status === 'finished' ? 'Finished' : it.progress > 0 ? `${Math.round(it.progress * 100)}%${it.lastRead ? ` · ${moment(it.lastRead).fromNow()}` : ''}` : 'Not started' })
+        this.wireCard(card, it)
+      }
+    }
+    if (queue.length) {
+      const box = two.createDiv({ cls: 'octavo-lib-box' })
+      const h = box.createDiv({ cls: 'octavo-lib-box-title' }); setIcon(h.createSpan({ cls: 'octavo-lib-chip-icon' }), 'list-ordered'); h.createSpan({ text: 'Up next' })
+      h.createSpan({ cls: 'octavo-lib-box-hint', text: Platform.isMobile ? 'move up or down to reorder' : 'drag to reorder' })
+      const save = async (order: BookItem[]) => { lib.upNext = order.map(i => i.path); await this.plugin.saveSettings(); this.render() }
+      queue.forEach((it, i) => {
+        const row = box.createDiv({ cls: 'octavo-lib-qrow', attr: { role: 'button', tabindex: '0', draggable: Platform.isMobile ? 'false' : 'true' } })
+        row.createSpan({ cls: 'octavo-lib-qnum', text: String(i + 1) })
+        this.coverEl(row.createDiv({ cls: 'octavo-lib-qcover' }), it)
+        const info = row.createDiv({ cls: 'octavo-lib-qinfo' })
+        info.createEl('b', { text: it.title })
+        if (it.author) info.createSpan({ text: it.author })
+        if (Platform.isMobile) {
+          // no drag on phones: Move up and Move down
+          for (const [icon, label, to] of [['arrow-up', 'Move up', i - 1], ['arrow-down', 'Move down', i + 1]] as const) {
+            if (to < 0 || to >= queue.length) continue
+            const b = row.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': `${label}: ${it.title}` } }); setIcon(b, icon)
+            b.onclick = e => { e.stopPropagation(); void save(moveItem(queue, i, to)) }
+          }
+        } else {
+          setIcon(row.createSpan({ cls: 'octavo-lib-grip', attr: { 'aria-hidden': 'true' } }), 'grip-vertical')
+          row.ondragstart = e => { e.dataTransfer?.setData('application/x-octavo-upnext', String(i)); e.dataTransfer?.setData('text/plain', it.title); row.addClass('is-dragging') }
+          row.ondragend = () => row.removeClass('is-dragging')
+          row.ondragover = e => { if (e.dataTransfer?.types.includes('application/x-octavo-upnext')) { e.preventDefault(); row.addClass('is-drop') } }
+          row.ondragleave = () => row.removeClass('is-drop')
+          row.ondrop = e => {
+            const from = Number(e.dataTransfer?.getData('application/x-octavo-upnext'))
+            row.removeClass('is-drop')
+            if (!Number.isInteger(from) || from === i) return
+            e.preventDefault()
+            void save(moveItem(queue, from, i))
+          }
+        }
+        row.onclick = e => this.openBook(it, e.metaKey || e.ctrlKey)
+        row.oncontextmenu = e => { e.preventDefault(); this.menu(it, e) }
+      })
+    }
+  }
+
+  private toggleSelecting() {
+    this.selecting = !this.selecting
+    this.selected.clear()
+    this.render()
+  }
+
+  /** "3 selected · Pin · Up next · Add to collection · Move to folder · Mark finished · Done" (design v7, screen 8). */
+  private renderBulkBar(root: HTMLElement) {
+    const bar = root.createDiv({ cls: 'octavo-lib-bulkbar', attr: { role: 'toolbar', 'aria-label': 'Selected books' } })
+    bar.createEl('b', { text: `${this.selected.size} selected` })
+    const picked = () => [...this.selected].map(p => this.byPath(p)).filter((x): x is BookItem => !!x)
+    const act = (icon: string, label: string, run: (books: BookItem[]) => Promise<void> | void) => {
+      const b = bar.createEl('button', { attr: { 'aria-label': label } })
+      setIcon(b.createSpan({ cls: 'octavo-lib-chip-icon' }), icon); b.createSpan({ text: label })
+      b.disabled = !this.selected.size
+      b.onclick = async () => { const books = picked(); if (books.length) { await run(books); this.selected.clear(); this.refreshSoon(); this.render() } }
+    }
+    act('pin', 'Pin', books => this.pin(books, true))
+    act('list-ordered', 'Up next', books => this.addUpNext(books))
+    act('folder-heart', 'Add to collection', async books => {
+      const name = (await new TextPromptModal(this.app, 'Add to collection', '', 'Collection name, e.g. Study').result())?.trim()
+      if (name) for (const it of books) await this.editCollections(it, cs => [...new Set([...cs, name])], false)
+    })
+    act('folder', 'Move to folder', books => this.moveToFolder(books))
+    act('check', 'Mark finished', async books => { for (const it of books) await this.setStatus(it, 'finished') })
+    const done = bar.createEl('button', { text: 'Done' })
+    done.onclick = () => this.toggleSelecting()
+  }
+
+  private async pin(books: BookItem[], on: boolean) {
+    const lib = this.plugin.settings.library
+    const paths = books.map(b => b.path)
+    lib.pinned = on ? [...lib.pinned, ...paths.filter(p => !lib.pinned.includes(p))] : lib.pinned.filter(p => !paths.includes(p))
+    await this.plugin.saveSettings()
+  }
+
+  /**
+   * Up next is the "Want to read" status in an order of the reader's own: a book not started becomes Want to read and
+   * joins the end of the list. Reading or Finished books keep their status (said once, not changed).
+   */
+  private async addUpNext(books: BookItem[]) {
+    const lib = this.plugin.settings.library
+    const kept = books.filter(b => b.status === 'reading' || b.status === 'finished')
+    for (const it of books) {
+      if (kept.includes(it)) continue
+      if (it.status !== 'want') await this.setStatus(it, 'want')
+      if (!lib.upNext.includes(it.path)) lib.upNext = [...lib.upNext, it.path]
+    }
+    await this.plugin.saveSettings()
+    if (kept.length) new Notice(kept.length === 1 ? `“${kept[0].title}” is already ${kept[0].status === 'finished' ? 'finished' : 'being read'}, so it stays as it is.` : `${kept.length} books are already being read or finished, so they stay as they are.`)
+  }
+
+  private async removeUpNext(it: BookItem) {
+    const lib = this.plugin.settings.library
+    lib.upNext = lib.upNext.filter(p => p !== it.path)
+    await this.setStatus(it, 'new')
+    await this.plugin.saveSettings()
+  }
+
+  /** Moves books with Obsidian's own rename (links are updated, or Obsidian asks, as its settings say). */
+  private async moveToFolder(books: BookItem[]) {
+    const from = books.length === 1 ? (books[0].path.includes('/') ? books[0].path.slice(0, books[0].path.lastIndexOf('/')) : '') : undefined
+    const folder = await new FolderSuggestModal(this.app, from).result()
+    if (!folder) return
+    let n = 0
+    const failed: string[] = []
+    for (const it of books) {
+      const to = normalizePath(`${folder.isRoot() ? '' : `${folder.path}/`}${it.file.name}`)
+      if (to === it.file.path) continue
+      if (this.app.vault.getAbstractFileByPath(to)) { failed.push(`${it.title} (a file with that name is already there)`); continue }
+      try { await this.app.fileManager.renameFile(it.file, to); n++ } catch (e) { failed.push(`${it.title} (${(e as Error).message})`) }
+    }
+    new Notice(`Moved ${n} book${n === 1 ? '' : 's'} to ${folder.isRoot() ? 'the vault root' : folder.path}.${failed.length ? ` Not moved: ${failed.join(', ')}.` : ''}`, failed.length ? 0 : undefined)
+  }
+
+  private async rate(it: BookItem) {
+    const r = await new RateModal(this.app, it.title, it.rating).result()
+    if (r === null) return
+    try {
+      const note = await this.ensureNote(it)
+      await this.plugin.library.setProps(note, { rating: r || undefined })
+      it.rating = r
+    } catch (e) { new Notice(`Could not rate “${it.title}”: ${(e as Error).message}`) }
+    this.refreshSoon()
   }
 
   private visible(): BookItem[] {
@@ -282,7 +518,8 @@ export class LibraryView extends ItemView {
     const s = this.shelf
     const lib = this.plugin.settings.library
     const list = this.items.filter(i =>
-      (s === 'all' || (s.startsWith('c:') ? i.collections.includes(s.slice(2)) : s.startsWith('s:') ? this.matchesSmart(i, s.slice(2)) : i.status === s)) &&
+      (s === 'all' || (s.startsWith('c:') ? i.collections.includes(s.slice(2)) : s.startsWith('s:') ? this.matchesSmart(i, s.slice(2)) : s.startsWith('f:') ? inFolder(i.path, s.slice(2)) : i.status === s)) &&
+      !(lib.hideFinished && s !== 'finished' && i.status === 'finished') &&
       matchesFilter(i, this.filter) &&
       (!q || i.title.toLowerCase().includes(q) || (i.author ?? '').toLowerCase().includes(q) || i.file.basename.toLowerCase().includes(q)))
     const by: Record<typeof lib.sort, (a: BookItem, b: BookItem) => number> = {
@@ -420,7 +657,7 @@ export class LibraryView extends ItemView {
     }))
     m.addItem(i => i.setTitle('Delete collection').setIcon('trash').onClick(async () => {
       const n = this.items.filter(it => it.collections.some(c => c.toLowerCase() === name.toLowerCase())).length
-      const ok = await new ConfirmModal(this.app, `Delete “${name}”?`, `Removes the collection from ${n} book note${n === 1 ? '' : 's'}. The books themselves stay in your library.`, 'Delete collection').result()
+      const ok = await askToConfirm(this.app, `Delete “${name}”?`, `Removes the collection from ${n} book note${n === 1 ? '' : 's'}. The books themselves stay in your library.`, 'Delete collection')
       if (ok) await this.renameCollection(name, null)
     }))
     m.showAtMouseEvent(e)
@@ -455,26 +692,58 @@ export class LibraryView extends ItemView {
       empty.setText(this.items.length ? 'No books match.' : 'Your library is empty. Add EPUB or PDF books to your vault, or use “Add books”.')
       return
     }
-    const list_ = this.plugin.settings.library.mode === 'list'
+    const lib = this.plugin.settings.library
+    if (lib.mode === 'list') { this.renderTable(grid, list); return }
     for (const it of list) {
-      const card = grid.createDiv({ cls: 'octavo-lib-card', attr: { role: 'button', tabindex: '0', draggable: 'true', 'aria-label': `${it.title}${it.author ? ` by ${it.author}` : ''}` } })
+      const card = grid.createDiv({ cls: `octavo-lib-card${this.selected.has(it.path) ? ' is-selected' : ''}`, attr: { role: 'button', tabindex: '0', draggable: 'true', 'aria-label': `${it.title}${it.author ? ` by ${it.author}` : ''}`, ...(this.selecting ? { 'aria-pressed': String(this.selected.has(it.path)) } : {}) } })
       const cover = card.createDiv({ cls: 'octavo-lib-cover' })
       this.coverEl(cover, it)
-      if (it.status === 'finished') setIcon(cover.createDiv({ cls: 'octavo-lib-badge' }), 'check')
+      if (it.status === 'finished') cover.createDiv({ cls: 'octavo-lib-done', text: 'Finished' })
       else if (it.progress > 0) cover.createDiv({ cls: 'octavo-lib-bar is-overlay' }).setCssProps({ '--p': `${it.progress * 100}%` })
       if (it.cloud) setIcon(cover.createDiv({ cls: 'octavo-lib-cloud', attr: { 'aria-label': 'In Octavo Cloud' } }), 'cloud')
-      const more = cover.createEl('button', { cls: 'octavo-lib-more clickable-icon', attr: { 'aria-label': 'Book options' } })
-      setIcon(more, 'more-horizontal')
-      more.onclick = e => { e.stopPropagation(); this.menu(it, e) }
+      if (lib.pinned.includes(it.path)) setIcon(cover.createDiv({ cls: 'octavo-lib-pin', attr: { 'aria-label': 'Pinned' } }), 'pin')
+      if (this.selecting) { const t = cover.createDiv({ cls: `octavo-lib-tick${this.selected.has(it.path) ? ' is-on' : ''}` }); if (this.selected.has(it.path)) setIcon(t, 'check') }
+      else {
+        const more = cover.createEl('button', { cls: 'octavo-lib-more clickable-icon', attr: { 'aria-label': 'Book options' } })
+        setIcon(more, 'more-horizontal')
+        more.onclick = e => { e.stopPropagation(); this.menu(it, e) }
+      }
       const info = card.createDiv({ cls: 'octavo-lib-info' })
       info.createDiv({ cls: 'octavo-lib-card-title', text: it.title })
-      const meta = [it.author, list_ ? it.format.toUpperCase() : null,
-        it.status === 'finished' ? 'Finished' : it.progress > 0 ? `${Math.round(it.progress * 100)}%` : it.status === 'want' ? 'Want to read' : null,
-        list_ && it.highlights ? `${it.highlights} highlight${it.highlights === 1 ? '' : 's'}` : null,
-        list_ && it.lastRead ? moment(it.lastRead).fromNow() : null].filter(Boolean)
+      const meta = [it.author, it.status === 'finished' ? null : it.progress > 0 ? `${Math.round(it.progress * 100)}%` : it.status === 'want' ? 'Want to read' : null].filter(Boolean)
       info.createDiv({ cls: 'octavo-lib-card-meta', text: meta.join(' · ') })
       this.wireCard(card, it)
     }
+  }
+
+  /** List view: Title (pinned mark) · Author · Folder · Progress · Last read (design v7, screen 8). */
+  private renderTable(host: HTMLElement, list: BookItem[]) {
+    const lib = this.plugin.settings.library
+    const table = host.createEl('table', { cls: 'octavo-lib-table' })
+    const head = table.createEl('thead').createEl('tr')
+    for (const h of [...(this.selecting ? [''] : []), '', 'Title', 'Author', 'Folder', 'Progress', 'Last read']) head.createEl('th', { text: h })
+    const body = table.createEl('tbody')
+    for (const it of list) {
+      const tr = body.createEl('tr', { cls: `octavo-lib-row${this.selected.has(it.path) ? ' is-selected' : ''}`, attr: { tabindex: '0', draggable: 'true', 'aria-label': `${it.title}${it.author ? ` by ${it.author}` : ''}` } })
+      if (this.selecting) { const cb = tr.createEl('td').createEl('input', { attr: { type: 'checkbox', 'aria-label': `Select ${it.title}` } }); cb.checked = this.selected.has(it.path); cb.onclick = e => e.stopPropagation(); cb.onchange = () => this.toggleSelected(it) }
+      this.coverEl(tr.createEl('td').createDiv({ cls: 'octavo-lib-tcover' }), it)
+      const t = tr.createEl('td'); t.createEl('b', { text: it.title })
+      if (lib.pinned.includes(it.path)) setIcon(t.createSpan({ cls: 'octavo-lib-chip-icon octavo-lib-tpin', attr: { 'aria-label': 'Pinned' } }), 'pin')
+      tr.createEl('td', { text: it.author ?? '' })
+      const folder = it.path.includes('/') ? it.path.slice(0, it.path.lastIndexOf('/')) : '/'
+      tr.createEl('td', { cls: 'octavo-lib-tmuted', text: folder.split('/').map(folderShelfLabel).join('/') })
+      const prog = tr.createEl('td')
+      if (it.status === 'finished') prog.createSpan({ cls: 'octavo-lib-tmuted', text: 'Finished' })
+      else if (it.progress > 0) prog.createDiv({ cls: 'octavo-lib-bar' }).setCssProps({ '--p': `${it.progress * 100}%` })
+      else prog.createSpan({ cls: 'octavo-lib-tmuted', text: it.status === 'want' ? 'Want to read' : 'Not started' })
+      tr.createEl('td', { cls: 'octavo-lib-tmuted', text: it.lastRead ? moment(it.lastRead).fromNow() : '' })
+      this.wireCard(tr, it)
+    }
+  }
+
+  private toggleSelected(it: BookItem) {
+    if (this.selected.has(it.path)) this.selected.delete(it.path); else this.selected.add(it.path)
+    this.render()
   }
 
   private coverEl(parent: HTMLElement, it: BookItem) {
@@ -488,7 +757,8 @@ export class LibraryView extends ItemView {
   }
 
   private wireCard(card: HTMLElement, it: BookItem) {
-    card.onclick = e => this.openBook(it, e.metaKey || e.ctrlKey)
+    // Select mode: a plain click ticks the book; Cmd/Ctrl-click still opens it in a new tab
+    card.onclick = e => { if (this.selecting && !(e.metaKey || e.ctrlKey)) this.toggleSelected(it); else this.openBook(it, e.metaKey || e.ctrlKey) }
     card.onauxclick = e => { if (e.button === 1) this.openBook(it, true) }
     card.onkeydown = e => { if (e.key === 'Enter') this.openBook(it, false); if (e.key === 'ContextMenu') this.menu(it, e as unknown as MouseEvent) }
     card.oncontextmenu = e => { e.preventDefault(); this.menu(it, e) }
@@ -509,24 +779,36 @@ export class LibraryView extends ItemView {
     void this.plugin.openInOctavo(it.file, this.app.workspace.getLeaf(newTab ? 'tab' : false))
   }
 
+  /** The book menu (design v7, screen 8): open · pin, Up next, finished, rate · collection, folder, note · Pro · hide. */
   private menu(it: BookItem, e: MouseEvent) {
+    const lib = this.plugin.settings.library
     const m = new Menu()
     m.addItem(i => i.setTitle('Open').setIcon('book-open').onClick(() => this.openBook(it, false)))
     m.addItem(i => i.setTitle('Open in new tab').setIcon('file-plus').onClick(() => this.openBook(it, true)))
     if (canPopout()) m.addItem(i => i.setTitle('Read in new window').setIcon('picture-in-picture-2').onClick(() => void this.plugin.openInOctavo(it.file, this.app.workspace.openPopoutLeaf({ size: { width: 900, height: 1000 } }))))
-    if (it.note) m.addItem(i => i.setTitle('Open book note beside').setIcon('file-text').onClick(() => void besideLeaf(this.app).openFile(it.note!)))
-    if (it.note) m.addItem(i => i.setTitle('Export highlights to note').setIcon('file-output').onClick(() => void this.plugin.exportHighlights(it.file)))
     m.addSeparator()
-    const setStatus = (st: string, label: string, icon: string) => m.addItem(i => i.setTitle(label).setIcon(icon).setChecked(it.status === st).onClick(() => void this.setStatus(it, st)))
-    setStatus('want', 'Want to read', 'bookmark-plus'); setStatus('reading', 'Reading', 'book-open'); setStatus('finished', 'Finished', 'check-circle')
+    const pinned = lib.pinned.includes(it.path)
+    m.addItem(i => i.setTitle(pinned ? 'Unpin' : 'Pin to top').setIcon(pinned ? 'pin-off' : 'pin').onClick(async () => { await this.pin([it], !pinned); this.render() }))
+    if (it.status === 'want') m.addItem(i => i.setTitle('Remove from Up next').setIcon('list-x').onClick(() => void this.removeUpNext(it).then(() => this.refreshSoon())))
+    else if (it.status !== 'reading' && it.status !== 'finished') m.addItem(i => i.setTitle('Add to Up next').setIcon('list-ordered').onClick(() => void this.addUpNext([it]).then(() => this.refreshSoon())))
+    m.addItem(i => i.setTitle('Mark as finished').setIcon('check').setChecked(it.status === 'finished').onClick(() => void this.setStatus(it, it.status === 'finished' ? 'reading' : 'finished')))
+    m.addItem(i => i.setTitle(it.rating ? `Rate · ${'★'.repeat(it.rating)}${'☆'.repeat(5 - it.rating)}` : 'Rate…').setIcon('star').onClick(() => void this.rate(it)))
     m.addSeparator()
     m.addItem(i => i.setTitle('Add to collection…').setIcon('folder-heart').onClick(async () => {
       const name = await new TextPromptModal(this.app, 'Add to collection', '', 'Collection name, e.g. Business').result()
       if (name) await this.editCollections(it, cs => [...new Set([...cs, name])])
     }))
     for (const c of it.collections) m.addItem(i => i.setTitle(`Remove from “${c}”`).setIcon('folder-minus').onClick(() => void this.editCollections(it, cs => cs.filter(x => x !== c))))
+    const here = it.path.includes('/') ? it.path.slice(0, it.path.lastIndexOf('/')).split('/').pop()! : '/'
+    m.addItem(i => i.setTitle(`Move to folder… (${folderShelfLabel(here)})`).setIcon('folder-input').onClick(() => void this.moveToFolder([it]).then(() => this.refreshSoon())))
+    if (it.note) {
+      m.addItem(i => i.setTitle('Open book note').setIcon('file-text').onClick(() => void besideLeaf(this.app).openFile(it.note!)))
+      m.addItem(i => i.setTitle('Export highlights to note').setIcon('file-output').onClick(() => void this.plugin.exportHighlights(it.file)))
+    }
     m.addSeparator()
-    if (this.plugin.cloud.signedIn && !it.cloud) m.addItem(i => i.setTitle('Move to Octavo Cloud').setIcon('cloud-upload').onClick(() => void this.plugin.cloud.uploadBook(it.file)))
+    if (!it.cloud) m.addItem(i => i.setTitle(this.plugin.proMenuTitle('Move to Octavo Cloud', 'library')).setIcon('cloud-upload').onClick(() => void this.plugin.moveToCloud(it.file)))
+    if (it.format === 'pdf') m.addItem(i => i.setTitle(this.plugin.proMenuTitle('Make searchable (OCR)', 'ocr')).setIcon('scan-text').onClick(() => void this.plugin.makeSearchable(it.file)))
+    m.addSeparator()
     m.addItem(i => i.setTitle('Reveal in file explorer').setIcon('folder-open').onClick(() => {
       const fe = this.app.workspace.getLeavesOfType('file-explorer')[0]?.view as { revealInFolder?(f: TFile): void } | undefined
       fe?.revealInFolder?.(it.file)

@@ -1,5 +1,6 @@
 import type { Highlight, HighlightColor, HighlightStyle } from './anchor'
 import { isHighlightColor } from './links'
+import { removeAttachments } from './attachments'
 
 /**
  * Book-note highlight blocks. Each highlight is an Obsidian callout:
@@ -56,6 +57,8 @@ export function renderHighlight(h: Highlight, link: string): string {
 export interface ParsedHighlight extends Highlight {
   /** line range of the callout in the note, [start, end) */
   lines: [number, number]
+  /** the link line as written (the line before the meta line), so a block can be saved back unchanged */
+  link?: string
 }
 
 export function parseHighlights(markdown: string): ParsedHighlight[] {
@@ -64,11 +67,16 @@ export function parseHighlights(markdown: string): ParsedHighlight[] {
   for (let i = 0; i < lines.length; i++) {
     const head = HEADER_RE.exec(lines[i]!)
     if (!head) continue
-    let j = i + 1
-    while (j < lines.length && lines[j]!.startsWith('>')) j++
-    const body = lines.slice(i + 1, j).map(l => l.replace(/^> ?/, ''))
-    const metaIdx = body.findIndex(l => META_RE.test(l))
-    if (metaIdx < 0) { i = j - 1; continue }
+    // The block ends at the earlier of the end of the quoted lines (or the next highlight header) and the line after
+    // the meta line: two callouts with no blank line between them are two highlights, and lines a reader added
+    // after the meta line are not part of the block (saving the highlight keeps them).
+    let run = i + 1
+    while (run < lines.length && lines[run]!.startsWith('>') && !HEADER_RE.test(lines[run]!)) run++
+    const quoted = lines.slice(i + 1, run).map(l => l.replace(/^> ?/, ''))
+    const metaIdx = quoted.findIndex(l => META_RE.test(l))
+    if (metaIdx < 0) continue
+    const j = i + 1 + metaIdx + 1
+    const body = quoted.slice(0, metaIdx + 1)
     let meta: Meta
     try { meta = JSON.parse(META_RE.exec(body[metaIdx]!)![1]!) } catch { i = j - 1; continue }
     // content = everything before the link line (the line just before meta)
@@ -95,6 +103,7 @@ export function parseHighlights(markdown: string): ParsedHighlight[] {
         quote: { exact, prefix: meta.p, suffix: meta.s },
       },
       lines: [i, j],
+      link: metaIdx > 0 ? body[metaIdx - 1]! : '',
     })
     i = j - 1
   }
@@ -123,9 +132,31 @@ export function upsertHighlight(markdown: string, h: Highlight, link: string): s
   return lines.join('\n')
 }
 
-export function removeHighlight(markdown: string, id: string): string {
+const LINK_LINE_RE = /^> ?(?:\[\[[^\]]*\|↗\]\]|\[↗\]\([^)]*\))\s*$/
+
+/**
+ * Points a highlight's ↗ link at the book again, changing only that line: the rest of the block (a folded marker, a
+ * line the reader typed) stays exactly as written. Unchanged when the highlight or its link line isn't found.
+ */
+export function relinkHighlight(markdown: string, id: string, link: string): string {
   const h = parseHighlights(markdown).find(x => x.id === id)
   if (!h) return markdown
+  const lines = markdown.split('\n')
+  // the ↗ line nearest the meta line (the last line of the block)
+  for (let k = h.lines[1] - 2; k > h.lines[0]; k--) {
+    if (!LINK_LINE_RE.test(lines[k]!)) continue
+    if (lines[k] === `> ${link}`) return markdown
+    lines[k] = `> ${link}`
+    return lines.join('\n')
+  }
+  return markdown
+}
+
+/** Removes a highlight and what belongs to it (Think with blocks, the permanent-note link line; never the permanent note). */
+export function removeHighlight(markdown: string, id: string): string {
+  if (!parseHighlights(markdown).some(x => x.id === id)) return markdown
+  markdown = removeAttachments(markdown, id)
+  const h = parseHighlights(markdown).find(x => x.id === id)!
   const lines = markdown.split('\n')
   let [s, e] = h.lines
   // also drop one adjacent blank line

@@ -1,4 +1,8 @@
-import { FileView, Menu, Notice, Platform, TFile, WorkspaceLeaf, loadPdfJs, moment } from 'obsidian'
+import { statusOnProgress } from '../library/readingStatus'
+import type { ToolHost } from '../reader/toolsUi'
+import type { StudyContext } from '../reader/StudyView'
+import { chapterGroups } from '../reader/hlGroups'
+import { FileView, Menu, Notice, Platform, TFile, WorkspaceLeaf, loadPdfJs, moment, setIcon } from 'obsidian'
 import { besideLeaf, canPopout } from '../platform'
 import {
   isJunkTitle, cleanBookName, normalizeAuthors, tidyTitle, bookIdFromBytes, findQuote, makeQuote, newHighlightId, parseSubpath, formatPdfSubpath, formatRectSubpath, pageFromLabel,
@@ -149,9 +153,10 @@ export class PdfView extends FileView {
       toc: () => this.panel.open('toc'), search: () => this.panel.open('search'), highlights: () => this.panel.open('highlights'),
       bookmark: () => void this.toggleBookmark(), appearance: () => this.panel.open('appearance'), speak: () => this.speakPage(),
       more: e => this.moreMenu(e), prev: () => this.turnSide('left'), next: () => this.turnSide('right'), footerTap: () => this.cycleFooter(),
+      simple: { on: () => this.plugin.settings.simple.on, toggle: () => void this.plugin.setSimple(!this.plugin.settings.simple.on) },
     }, () => this.plugin.settings.autoHideMs, visible => this.setImmersive(!visible))
     this.buildScrubber()
-    this.popover = new SelectionPopover(this.root)
+    this.popover = new SelectionPopover(this.root, () => this.plugin.popoverOptions())
     this.panel = new SidePanel(this.root, (t, b) => this.renderPanel(t, b))
     this.ruler = new Ruler(this.root)
     this.ruler.setSource(() => this.textLines())
@@ -1037,7 +1042,18 @@ export class PdfView extends FileView {
     this.menuRange = range.cloneRange()
     // read when the button is tapped: the selection may have grown since the menu opened
     const text = () => (this.currentRange() ?? range).toString()
+    const host = this.toolHost()
+    const inside = host ? this.highlightContaining() : null
+    const tools = inside && host ? {
+      // a word selected inside a highlight: the highlight's reading tools, Blank word on that word (design v7, screen 3)
+      think: () => { this.popover.hide(); this.plugin.openThink(host, inside) },
+      blank: () => { const w = text().trim(); this.popover.hide(); this.plugin.openBlankWord(host, inside, { word: w, index: inside.anchor.quote.exact.indexOf(w) }) },
+      permanent: () => { this.popover.hide(); this.plugin.openPermanentNote(host, inside) },
+    } : {
+      think: () => void this.createHighlight(this.plugin.settings.defaultColor, 'highlight').then(h => { const ht = this.toolHost(); if (h && ht) this.plugin.openThink(ht, h) }),
+    }
     this.popover.show(range.getBoundingClientRect(), {
+      ...tools,
       color: c => void this.createHighlight(c, 'highlight'),
       underline: () => void this.createHighlight(this.plugin.settings.defaultColor, 'underline'),
       note: () => void this.createHighlight(this.plugin.settings.defaultColor, 'highlight', true),
@@ -1221,10 +1237,10 @@ export class PdfView extends FileView {
     return null
   }
 
-  private async createHighlight(color: HighlightColor, style: 'highlight' | 'underline', withNote = false, withTags = false) {
-    if (!this.file || !this.note) return
+  private async createHighlight(color: HighlightColor, style: 'highlight' | 'underline', withNote = false, withTags = false): Promise<Highlight | null> {
+    if (!this.file || !this.note) return null
     const got = this.selectionToPdf()
-    if (!got) return
+    if (!got) return null
     const h: Highlight = {
       id: newHighlightId(), color, style, created: new Date().toISOString(),
       label: [this.chapterOf(got.sel.page)?.title, pageRef(this.labels, got.sel.page)].filter(Boolean).join(' · '),
@@ -1232,12 +1248,12 @@ export class PdfView extends FileView {
     }
     if (withNote) {
       const n = await new TextPromptModal(this.app, 'Note', '', 'Add a note to this highlight').result()
-      if (n === null) return
+      if (n === null) return null
       h.note = n || undefined
     }
     if (withTags) {
       const tags = await new TagPromptModal(this.app, []).result()
-      if (tags === null) return
+      if (tags === null) return null
       h.tags = tags.length ? tags : undefined
     }
     this.containerEl.doc.getSelection()?.removeAllRanges()
@@ -1247,6 +1263,38 @@ export class PdfView extends FileView {
     await this.plugin.library.saveHighlight(this.file, this.note, h)
     this.session.highlights++
     if (this.plugin.settings.autoPaste) await this.plugin.autoPaste(h, this.file, this.note)
+    return h
+  }
+
+  /** Chapter study: this chapter's title, text and highlights (null before the note exists). */
+  studyContext(): StudyContext | null {
+    if (!this.file || !this.note) return null
+    const ch = this.chapterOf(this.page)
+    const from = ch?.start ?? this.page, to = ch?.end ?? this.page + 9
+    const book = this.file, note = this.note
+    return {
+      book, note, title: this.title,
+      chapter: ch?.title || `${this.title}, pages ${from} to ${to}`,
+      text: async () => (await this.chapterForAi())?.text ?? '',
+      highlights: () => [...this.highlights.values()].filter(h => !!h.anchor.pdf && h.anchor.pdf.page >= from && h.anchor.pdf.page <= to)
+        .sort((a, b) => a.anchor.pdf!.page - b.anchor.pdf!.page || a.anchor.pdf!.beginIndex - b.anchor.pdf!.beginIndex)
+        .map(h => ({ text: h.anchor.quote.exact, link: this.plugin.library.linkFor(book, note, h) })),
+    }
+  }
+
+  /** What the reading tools need: the book, its note and title (null before the note exists). */
+  private toolHost(): ToolHost | null { return this.file && this.note ? { book: this.file, note: this.note, title: this.title } : null }
+
+  /** The highlight the current selection lies inside (a word selected in a highlight, for Blank word), if any. */
+  private highlightContaining(): ParsedHighlight | null {
+    const got = this.selectionToPdf()
+    if (!got) return null
+    const s = got.sel
+    const le = (a: [number, number], b: [number, number]) => a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])
+    return [...this.highlights.values()].find(h => {
+      const p = h.anchor.pdf
+      return !!p && p.page === s.page && le([p.beginIndex, p.beginOffset], [s.beginIndex, s.beginOffset]) && le([s.endIndex, s.endOffset], [p.endIndex, p.endOffset])
+    }) ?? null
   }
 
   private async copySelectionLink() {
@@ -1362,8 +1410,13 @@ export class PdfView extends FileView {
       speak: () => { this.popover.hide(); Speaker.say(h.anchor.quote.exact, this.plugin.settings.tts) },
       translate: () => { this.popover.hide(); void this.plugin.translate(h.anchor.quote.exact, this.title) },
       card: () => { this.popover.hide(); this.plugin.quoteCard(h.anchor.quote.exact, this.title, this.note) },
-      remove: detach(async () => { this.popover.hide(); this.highlights.delete(h.id); this.redrawAll(); if (this.note) await this.plugin.library.deleteHighlight(this.note, h.id) }),
+      remove: detach(async () => { this.popover.hide(); if (!(await this.plugin.confirmRemoveHighlight(this.note, h.id))) return; this.highlights.delete(h.id); this.redrawAll(); if (this.note) await this.plugin.library.deleteHighlight(this.note, h.id) }),
       openInNote: () => { this.popover.hide(); if (this.note) void this.app.workspace.openLinkText(`${this.note.path}#^oct-${h.id}`, '', 'split') },
+      ...(this.toolHost() ? {
+        think: () => { this.popover.hide(); this.plugin.openThink(this.toolHost()!, h) },
+        blank: () => { this.popover.hide(); this.plugin.openBlankWord(this.toolHost()!, h) },
+        permanent: () => { this.popover.hide(); this.plugin.openPermanentNote(this.toolHost()!, h) },
+      } : {}),
     }, { color: h.color, underline: h.style === 'underline' })
   }
 
@@ -1709,6 +1762,8 @@ export class PdfView extends FileView {
       const perPage = this.plugin.pace.estimate(1800)
       text = `${ch ? `${Math.max(1, Math.round((left + 1) * perPage / 60))} min left in chapter · ` : ''}${Math.round((total - this.page) * perPage / 3600 * 10) / 10} h left`
     }
+    // Simple mode keeps the footer to the percentage (design v7, screen 7)
+    if (s.simple.on) text = `${pct}%`
     this.chrome.footerText.setText(text)
     this.scrub.max = String(total)
     if (!this.scrub.parentElement?.parentElement?.hasClass('is-dragging')) this.scrub.value = String(this.page)
@@ -1726,7 +1781,10 @@ export class PdfView extends FileView {
     // in a two-page spread (1, 2|3, 4|5 …) the current page is the left one: the last spread shows the last page too
     const n = this.doc.numPages
     const lastShown = this.root.hasClass('is-spread') && !this.root.hasClass('is-textview') && this.page % 2 === 0 ? Math.min(this.page + 1, n) : this.page
-    if (lastShown === n && props.status !== 'finished') { patch.status = 'finished'; patch.finished = moment().format('YYYY-MM-DD'); patch.progress = 1 }
+    // the end marks it finished; a "Want to read" book (Up next) becomes Reading once reading moves, as EPUBs do
+    const next = statusOnProgress(props.status, lastShown === n)
+    if (next) patch.status = next
+    if (next === 'finished') { patch.finished = moment().format('YYYY-MM-DD'); patch.progress = 1 }
     await this.plugin.library.setProps(this.note, patch)
   }
 
@@ -1889,6 +1947,7 @@ export class PdfView extends FileView {
       currentPage: () => this.page,
       sections: () => this.outline.filter(o => o.depth === 0).map(o => o.page),
       setSpeaking: on => this.chrome.setSpeaking(on),
+      bookId: () => this.bookId,
       onSpoken: span => window.setTimeout(() => { const r = span.getBoundingClientRect(); if (r.height) this.ruler.follow(r.top, r.bottom, (r.left + r.right) / 2) }, 450),
     })
   }
@@ -1900,7 +1959,9 @@ export class PdfView extends FileView {
     m.addItem(i => i.setTitle(this.mode === 'text' ? 'Page view' : 'Text view (reflow)').setIcon(this.mode === 'text' ? 'file' : 'align-left').onClick(() => { this.plugin.settings.pdfMode = this.mode === 'text' ? 'pages' : 'text'; void this.plugin.saveSettings(); this.applyLook() }))
     m.addItem(i => i.setTitle('Open book note').setIcon('file-text').onClick(() => this.note && besideLeaf(this.app).openFile(this.note)))
     m.addItem(i => i.setTitle('Flip through pages').setIcon('book-open').onClick(() => this.openPeek()))
-    m.addItem(i => i.setTitle('Story so far').setIcon('history').onClick(() => void this.plugin.recap(this)))
+    m.addItem(i => i.setTitle(this.plugin.proMenuTitle('Story so far', 'ai')).setIcon('history').onClick(() => void this.plugin.recap(this)))
+    if (!this.plugin.settings.simple.on) m.addItem(i => i.setTitle('Study this chapter').setIcon('list-checks').onClick(() => void this.plugin.openStudy(this)))
+    m.addItem(i => i.setTitle('Simple mode').setIcon('leaf').setChecked(this.plugin.settings.simple.on).onClick(() => void this.plugin.setSimple(!this.plugin.settings.simple.on)))
     if (this.mode === 'pages') m.addItem(i => i.setTitle(this.area.active ? 'Cancel area selection' : 'Select area').setIcon('box-select').onClick(() => this.toggleAreaSelect()))
     m.addItem(i => i.setTitle('Export highlights to note').setIcon('file-output').onClick(() => this.file && void this.plugin.exportHighlights(this.file)))
     m.addItem(i => i.setTitle(this.autoRaf ? 'Stop auto-scroll' : 'Auto-scroll').setIcon('arrow-down-wide-narrow').onClick(() => this.toggleAutoScroll()))
@@ -1912,7 +1973,7 @@ export class PdfView extends FileView {
       const n = v ? resolvePageInput(this.labels, v, this.doc?.numPages ?? 0) : null
       if (n) { const from = this.page; this.goToPage(n); this.offerBack(from) }
     }))
-    if (this.pageView(this.page)?.div?.hasClass('is-scanned')) m.addItem(i => i.setTitle('Make searchable (OCR, Octavo Cloud)').setIcon('scan-text').onClick(() => this.file && this.plugin.cloud.requestOcr(this.file)))
+    if (this.pageView(this.page)?.div?.hasClass('is-scanned')) m.addItem(i => i.setTitle(this.plugin.proMenuTitle('Make searchable (OCR)', 'ocr')).setIcon('scan-text').onClick(() => this.file && void this.plugin.makeSearchable(this.file)))
     m.addItem(i => i.setTitle('Open in Obsidian’s PDF viewer').setIcon('file').onClick(() => this.leaf.setViewState({ type: 'pdf', state: { file: this.file?.path } })))
     m.showAtMouseEvent(e)
   }
@@ -1941,13 +2002,22 @@ export class PdfView extends FileView {
         listEl.empty()
         const list = filterByTags(all, this.tagFilter)
         if (all.length && !list.length) el('div', 'octavo-empty', listEl, 'No matches')
-        for (const h of list) {
-          const card = el('div', `octavo-hl-card octavo-hl-${h.color}`, listEl)
+        for (const g of chapterGroups(list)) {
+          // grouped by chapter (design v7, screen 7); a header folds its group
+          const head = el('button', 'octavo-hl-group is-open', listEl)
+          setIcon(el('span', 'octavo-hl-group-chev', head), 'chevron-right')
+          el('span', '', head, g.chapter)
+          el('span', 'octavo-hl-group-n', head, `· ${g.items.length} highlight${g.items.length === 1 ? '' : 's'}`)
+          const box = el('div', 'octavo-hl-groupbox', listEl)
+          head.onclick = () => { const open = !head.hasClass('is-open'); head.toggleClass('is-open', open); box.toggle(open) }
+        for (const h of g.items) {
+          const card = el('div', `octavo-hl-card octavo-hl-${h.color}`, box)
           if (h.label) el('div', 'octavo-hl-label', card, h.label)
           el('div', 'octavo-hl-quote', card, h.anchor.quote.exact)
           if (h.note) el('div', 'octavo-hl-note', card, h.note)
           cardTags(card, h.tags)
           card.onclick = () => { const sel = h.anchor.pdf; if (sel) { this.goToPage(sel.page); this.whenTextLayer(sel.page, () => this.flashSelection(sel)) } }
+        }
         }
       }
       tagFilterChips(bar, all, this.tagFilter, draw)

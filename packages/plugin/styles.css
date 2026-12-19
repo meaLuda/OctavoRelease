@@ -228,12 +228,23 @@ button.octavo-swatch-purple, .octavo-swatch-purple { background-color: #b48cff !
 .octavo-book-meta { font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ── book-note callouts ─────────────────────────────── */
-.callout[data-callout^="octavo-"] { --callout-icon: lucide-highlighter; background: color-mix(in srgb, rgb(var(--callout-color)) 12%, transparent); }
+.callout[data-callout^="octavo-"]:not([data-callout="octavo-think"]) { --callout-icon: lucide-highlighter; background: color-mix(in srgb, rgb(var(--callout-color)) 12%, transparent); }
 .callout[data-callout="octavo-yellow"] { --callout-color: 230, 180, 0; }
 .callout[data-callout="octavo-green"] { --callout-color: 70, 170, 80; }
 .callout[data-callout="octavo-blue"] { --callout-color: 60, 140, 230; }
 .callout[data-callout="octavo-pink"] { --callout-color: 230, 80, 150; }
 .callout[data-callout="octavo-purple"] { --callout-color: 150, 110, 230; }
+/* Obsidian 1.13+ wants --callout-color as a real CSS colour (the comma triplet stopped working); the plugin sets this
+   body class when requireApiVersion('1.13.0') is true. */
+body.octavo-callout-css-color .callout[data-callout^="octavo-"]:not([data-callout="octavo-think"]) { background: color-mix(in srgb, var(--callout-color) 12%, transparent); }
+body.octavo-callout-css-color .callout[data-callout="octavo-yellow"] { --callout-color: rgb(230 180 0); }
+body.octavo-callout-css-color .callout[data-callout="octavo-green"] { --callout-color: rgb(70 170 80); }
+body.octavo-callout-css-color .callout[data-callout="octavo-blue"] { --callout-color: rgb(60 140 230); }
+body.octavo-callout-css-color .callout[data-callout="octavo-pink"] { --callout-color: rgb(230 80 150); }
+body.octavo-callout-css-color .callout[data-callout="octavo-purple"] { --callout-color: rgb(150 110 230); }
+/* Think with: questions under a highlight, written folded. Not tinted or clamped like a highlight. */
+.callout[data-callout="octavo-think"] { --callout-icon: lucide-lightbulb; --callout-color: 120, 120, 120; }
+body.octavo-callout-css-color .callout[data-callout="octavo-think"] { --callout-color: rgb(120 120 120); }
 
 /* ── settings, modals, status ─────────────────────────────── */
 .octavo-tapzone-editor { padding: 8px 0 16px; }
@@ -625,6 +636,7 @@ body.is-phone:not(.octavo-immersive) .octavo-tts-bar { bottom: calc(var(--navbar
 .octavo-tix-lpdf { --ink: #17140F; flex-grow: 1.15; }
 .octavo-tix-hl { -webkit-box-decoration-break: clone; box-decoration-break: clone; padding: 0 2px;
   background: linear-gradient(100deg, transparent 2%, #FACC15 4%, #FDE047 92%, transparent 96%) 0 62% / 100% 46% no-repeat; }
+.octavo-tix-sticky { --ink: #96461A; flex-grow: 1.15; }
 .octavo-tix-btw { --ink: #0F5A43; flex-grow: .74; transform: rotate(1.1deg) translateY(2px); transform-origin: left center; }
 .octavo-tix-btw:hover { transform: rotate(.3deg) translateY(-2px); }
 .octavo-tix-btw .octavo-tix-t { font-style: italic; font-size: 28px; text-transform: lowercase; }
@@ -633,6 +645,12 @@ body.is-phone:not(.octavo-immersive) .octavo-tts-bar { bottom: calc(var(--navbar
 .octavo-tix-stamp-ring { font: 600 10.5px var(--tix-mono); fill: currentColor; text-transform: uppercase; }
 .octavo-tix-stamp-em { font: italic 600 22px var(--tix-serif); fill: currentColor; }
 .octavo-tix-foot { margin-top: 12px; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+/* Four tickets (StickyPeels on a Mac): two strips of two until the tab is wide enough for one row. */
+@container (560px < width < 1100px) {
+  .octavo-tix.is-four .octavo-tix-row { flex-wrap: wrap; row-gap: 14px; }
+  .octavo-tix.is-four .octavo-tix-stub { flex: 1 1 34%; }
+  .octavo-tix.is-four .octavo-tix-sticky::before { content: none; }
+}
 @container (max-width: 560px) {
   .octavo-tix-row { flex-direction: column; }
   .octavo-tix-stub + .octavo-tix-stub::before { left: calc(var(--notch) + 4px); right: calc(var(--notch) + 4px); top: 0; bottom: auto; border-left: 0; border-top: 2px dotted rgba(60,45,20,.32); }
@@ -755,3 +773,196 @@ body.is-phone:not(.octavo-immersive) .octavo-tts-bar { bottom: calc(var(--navbar
 .octavo-stats-bar { height: 8px; border-radius: 4px; background: var(--interactive-accent); width: var(--w, 0%); opacity: 0.8; }
 .octavo-stats-book-time { color: var(--text-muted); text-align: right; font-size: var(--font-ui-smaller); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 500px) { .octavo-stats { padding: 14px 16px 30px; } .octavo-stats-book { grid-template-columns: minmax(0, 1fr) auto; } .octavo-stats-bar { grid-column: 1 / -1; } }
+
+/* ── Octavo Pro: badge and free-uses meter (design v7) ─────────────────────────────── */
+.octavo-pro-badge { display: inline-flex; align-items: center; margin-left: 6px; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+  color: #7a4b00; background: #fff1cc; border: 1px solid #e9c66a; border-radius: 999px; padding: 0 6px; line-height: 16px; vertical-align: 1px; white-space: nowrap; }
+.theme-dark .octavo-pro-badge { color: #f4cf68; background: #3a2c0c; border-color: #6b5317; }
+.octavo-pro-badge.is-mini { position: absolute; top: -2px; right: 0; margin: 0; font-size: 8.5px; padding: 0 4px; line-height: 13px; }
+.octavo-tool { position: relative; }
+.octavo-pro-meter { display: inline-flex; gap: 4px; vertical-align: middle; }
+.octavo-pro-meter i { width: 9px; height: 9px; border-radius: 50%; background: var(--background-modifier-hover); border: 1px solid var(--background-modifier-border-hover); display: block; }
+.octavo-pro-meter i.is-on { background: #d9a21b; border-color: #c18d0f; }
+
+/* ── Library: views, Select, Pinned and Up next, folder shelves (design v7, screens 1 and 8) ───────────── */
+.octavo-seg { display: inline-flex; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); overflow: hidden; }
+.octavo-seg > button { border: 0; border-radius: 0; box-shadow: none; background: transparent; padding: 4px 10px; font-size: var(--font-ui-small); color: var(--text-muted); }
+.octavo-seg > button + button { border-left: 1px solid var(--background-modifier-border); }
+.octavo-seg > button.is-active { background: var(--background-modifier-hover); color: var(--text-normal); font-weight: var(--font-semibold); }
+.octavo-lib-select.is-active { background: var(--interactive-accent); color: var(--text-on-accent); }
+.octavo-lib-cloudlib { display: inline-flex; align-items: center; gap: 6px; }
+.octavo-lib-chip-sep { width: 1px; align-self: stretch; margin: 2px 4px; background: var(--background-modifier-border); }
+.octavo-lib .octavo-lib-chip.is-folder .octavo-lib-chip-icon { color: var(--text-faint); }
+.octavo-lib .octavo-lib-chip.is-folder.is-active .octavo-lib-chip-icon { color: inherit; }
+.octavo-lib-hidefinished { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: var(--font-ui-small); color: var(--text-muted); cursor: pointer; }
+.octavo-lib-folderline { display: flex; align-items: center; gap: 6px; margin: calc(-1 * var(--size-4-3)) 0 var(--size-4-4); color: var(--text-muted); font-size: var(--font-ui-small); flex-wrap: wrap; }
+.octavo-lib-folderline b { color: var(--text-normal); font-weight: var(--font-semibold); }
+.octavo-lib-boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--size-4-4); margin-bottom: var(--size-4-6); }
+.octavo-lib-box { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-l); padding: 12px 14px; background: var(--background-secondary); min-width: 0; }
+.octavo-lib-box-title { display: flex; align-items: center; gap: 6px; font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); color: var(--text-muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 10px; }
+.octavo-lib-box-hint { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: normal; color: var(--text-faint); }
+.octavo-lib-pinned { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.octavo-lib-pcard { display: flex; gap: 12px; align-items: center; cursor: pointer; min-width: 0; }
+.octavo-lib-pcover, .octavo-lib-qcover, .octavo-lib-tcover { position: relative; flex: none; aspect-ratio: 2 / 3; border-radius: 2px 4px 4px 2px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+.octavo-lib-pcover { width: 52px; }
+.octavo-lib-qcover { width: 30px; }
+.octavo-lib-tcover { width: 28px; }
+.octavo-lib-pcover img, .octavo-lib-qcover img, .octavo-lib-tcover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.octavo-lib-pcover .octavo-lib-ph-title, .octavo-lib-qcover .octavo-lib-ph-title, .octavo-lib-tcover .octavo-lib-ph-title { font-size: 7px; -webkit-line-clamp: 4; }
+.octavo-lib-pcover .octavo-lib-ph-author, .octavo-lib-qcover .octavo-lib-ph-author, .octavo-lib-tcover .octavo-lib-ph-author { display: none; }
+.octavo-lib-pinfo, .octavo-lib-qinfo { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.octavo-lib-pinfo b, .octavo-lib-qinfo b { font-size: var(--font-ui-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.octavo-lib-pinfo span, .octavo-lib-qinfo span { font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.octavo-lib-pinfo .octavo-lib-bar { margin: 6px 0 2px; }
+.octavo-lib-qrow { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--background-modifier-border); cursor: pointer; }
+.octavo-lib-qrow:first-of-type { border-top: 0; }
+.octavo-lib-qrow.is-dragging { opacity: .5; }
+.octavo-lib-qrow.is-drop { box-shadow: inset 0 2px 0 var(--interactive-accent); }
+.octavo-lib-qnum { width: 20px; text-align: right; font-size: var(--font-ui-smaller); color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.octavo-lib-grip { margin-left: auto; color: var(--text-faint); cursor: grab; display: inline-flex; }
+.octavo-lib-done { position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,.6); color: #fff; font-size: 10.5px; border-radius: 999px; padding: 1px 7px; }
+.octavo-lib-pin { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; display: flex; align-items: center; justify-content: center; --icon-size: 13px; }
+.octavo-lib-card:hover .octavo-lib-pin, .octavo-lib-card:focus-within .octavo-lib-pin { opacity: 0; }
+.octavo-lib-tick { position: absolute; top: 6px; left: 6px; width: 22px; height: 22px; border-radius: 6px; background: rgba(255,255,255,.92); border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); display: flex; align-items: center; justify-content: center; color: #fff; --icon-size: 14px; }
+.octavo-lib-tick.is-on { background: var(--interactive-accent); border-color: var(--interactive-accent); }
+.octavo-lib-card.is-selected .octavo-lib-cover { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.octavo-lib-grid.is-compact { gap: 16px 14px; }
+.octavo-lib-grid.is-compact .octavo-lib-card-title { font-size: var(--font-ui-smaller); }
+.octavo-lib-grid.is-compact .octavo-lib-card-meta { display: none; }
+.octavo-lib-grid.is-compact .octavo-lib-ph-title { font-size: 11px; }
+.octavo-lib-table { width: 100%; border-collapse: collapse; font-size: var(--font-ui-small); }
+.octavo-lib-table th { text-align: left; font-weight: var(--font-semibold); color: var(--text-muted); font-size: var(--font-ui-smaller); padding: 6px 8px; border-bottom: 1px solid var(--background-modifier-border); }
+.octavo-lib-table td { padding: 6px 8px; border-bottom: 1px solid var(--background-modifier-border); vertical-align: middle; }
+.octavo-lib-row { cursor: pointer; }
+.octavo-lib-row:hover, .octavo-lib-row.is-selected { background: var(--background-modifier-hover); }
+.octavo-lib-table .octavo-lib-bar { width: 80px; margin: 0; }
+.octavo-lib-tmuted { color: var(--text-muted); }
+.octavo-lib-tpin { margin-left: 6px; color: var(--text-faint); --icon-size: 12px; vertical-align: -1px; }
+.octavo-lib-bulkbar { position: sticky; bottom: 12px; margin: 18px auto 0; width: max-content; max-width: 100%; display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
+  background: var(--text-normal); color: var(--background-primary); border-radius: 12px; padding: 8px 10px 8px 16px; box-shadow: var(--shadow-l); font-size: var(--font-ui-small); z-index: 2; }
+.octavo-lib-bulkbar b { margin-right: 6px; }
+.octavo-lib-bulkbar button { display: inline-flex; align-items: center; gap: 6px; border: 0; box-shadow: none; background: transparent; color: inherit; padding: 6px 10px; border-radius: 8px; }
+.octavo-lib-bulkbar button:hover { background: rgba(127,127,127,.25); }
+.octavo-lib-bulkbar button:disabled { opacity: .45; }
+.octavo-rate { display: flex; gap: 6px; justify-content: center; margin: 8px 0 12px; }
+.octavo-rate-star { font-size: 30px; line-height: 1; padding: 4px 6px; background: transparent; box-shadow: none; border: 0; color: var(--text-faint); }
+.octavo-rate-star.is-on { color: #d9a21b; }
+.is-phone .octavo-lib-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: calc(-1 * var(--size-4-4)); margin-right: calc(-1 * var(--size-4-4)); padding: 0 var(--size-4-4); }
+.is-phone .octavo-lib-chips > * { flex: none; }
+.is-phone .octavo-lib-hidefinished { margin-left: 8px; }
+.is-phone .octavo-lib-pinned { grid-template-columns: minmax(0, 1fr); }
+
+/* ── Reorganize book notes (design v7, screen 5) ─────────────────────────────── */
+.octavo-moves-list { max-height: 50vh; overflow: auto; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); padding: 4px 10px; }
+.octavo-move { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--background-modifier-border); cursor: pointer; }
+.octavo-move:first-child { border-top: 0; }
+.octavo-move input { margin-top: 3px; }
+.octavo-path { font-family: var(--font-monospace); font-size: var(--font-ui-smaller); word-break: break-all; }
+.octavo-move-to { color: var(--text-muted); font-size: var(--font-ui-smaller); margin-top: 2px; }
+.octavo-moves-clash { margin: 10px 0; color: var(--text-muted); font-size: var(--font-ui-small); }
+
+/* ── Settings tabs (design v7: Reading · Library · Highlights · AI · Pro) ─────────────────────────────── */
+.octavo-stabs { display: flex; gap: 2px; border-bottom: 1px solid var(--background-modifier-border); margin-bottom: var(--size-4-4); flex-wrap: wrap; }
+.octavo-stab { background: transparent; box-shadow: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; color: var(--text-muted); font-size: var(--font-ui-small); }
+.octavo-stab:hover { color: var(--text-normal); }
+.octavo-stab.is-active { color: var(--text-normal); border-bottom-color: var(--interactive-accent); font-weight: var(--font-semibold); }
+.octavo-radio { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; margin: 6px 0; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); cursor: pointer; }
+.octavo-radio.is-active { border-color: var(--interactive-accent); }
+.octavo-radio input { margin-top: 3px; }
+.octavo-radio b { display: block; font-weight: var(--font-semibold); }
+.octavo-radio span span { color: var(--text-muted); font-size: var(--font-ui-small); }
+.octavo-radio-example { margin: 8px 2px 4px; }
+.octavo-pro-intro { margin: 0 0 8px; }
+.octavo-pro-row .setting-item-name { display: flex; align-items: center; }
+.octavo-pro-free { color: var(--color-green); margin-top: 4px; }
+.octavo-pro-inbox { margin-top: 4px; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
+.octavo-pro-count { text-align: right; font-size: var(--font-ui-smaller); color: var(--text-muted); min-width: 120px; }
+.octavo-pro-count .octavo-pro-meter { margin-bottom: 4px; }
+
+/* ── Reading tools: Think with, Ask me, Blank word, Permanent note (design v7, screens 2, 3 and 6) ───────── */
+.octavo-think-head { display: flex; align-items: center; gap: 8px; font-weight: var(--font-semibold); font-size: var(--font-ui-medium); margin-bottom: 10px; }
+.octavo-think-icon, .octavo-think-btn-icon { display: inline-flex; --icon-size: 16px; color: var(--text-muted); }
+.octavo-think-seg { display: flex; margin-bottom: 10px; }
+.octavo-think-seg > button { flex: 1; }
+.octavo-think-list { display: flex; flex-direction: column; gap: 2px; }
+.octavo-lens { display: flex; gap: 10px; align-items: flex-start; text-align: left; width: 100%; height: auto; padding: 8px 10px; background: transparent; box-shadow: none; border: 0; border-radius: var(--radius-m); white-space: normal; }
+.octavo-lens:hover { background: var(--background-modifier-hover); }
+.octavo-lens-r { flex: none; width: 14px; height: 14px; margin-top: 3px; border-radius: 50%; border: 2px solid var(--background-modifier-border-hover); }
+.octavo-lens.is-active .octavo-lens-r { border-color: var(--interactive-accent); background: radial-gradient(var(--interactive-accent) 40%, transparent 46%); }
+.octavo-lens b { display: block; font-weight: var(--font-semibold); color: var(--text-normal); }
+.octavo-lens span span { font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.octavo-think-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-smaller); color: var(--text-muted); flex-wrap: wrap; }
+.octavo-think-chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 2px 16px 8px; }
+.octavo-think-chips button { flex: none; border-radius: 999px; padding: 6px 12px; font-size: var(--font-ui-small); }
+.octavo-think-chips button.is-active { background: var(--interactive-accent); color: var(--text-on-accent); }
+.octavo-think-qs { margin: 6px 0 10px; padding-left: 1.4em; }
+.octavo-think-buttons { display: flex; gap: 8px; }
+.octavo-think-buttons > button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.octavo-askme-src { display: flex; margin: 4px 0 6px; }
+.octavo-askme-src > button { flex: 1; }
+.octavo-askme-uses { display: flex; align-items: center; gap: 6px; font-size: var(--font-ui-smaller); color: var(--text-muted); margin-bottom: 10px; }
+.octavo-bubble { border-radius: 10px; padding: 8px 12px; margin: 6px 0; font-size: var(--font-ui-small); max-width: 92%; }
+.octavo-bubble.is-ai { background: var(--background-secondary); }
+.octavo-bubble.is-me { background: color-mix(in srgb, var(--interactive-accent) 14%, transparent); margin-left: auto; }
+.octavo-bubble-who { font-size: var(--font-ui-smaller); color: var(--text-faint); margin-bottom: 2px; }
+.octavo-askme-answer { width: 100%; margin-top: 6px; resize: vertical; }
+.octavo-askme-row { display: flex; align-items: center; gap: 8px; margin: 10px 0 6px; }
+.octavo-askme-error { color: var(--text-error); font-size: var(--font-ui-small); }
+.octavo-spacer { flex: 1; }
+.octavo-steps { display: inline-flex; gap: 5px; }
+.octavo-steps i { width: 8px; height: 8px; border-radius: 50%; background: var(--background-modifier-border); }
+.octavo-steps i.is-on { background: var(--interactive-accent); }
+.octavo-blocked { border: 1px solid #e9c66a; border-radius: var(--radius-m); padding: 12px 14px; background: color-mix(in srgb, #fff1cc 45%, transparent); }
+.theme-dark .octavo-blocked { border-color: #6b5317; background: color-mix(in srgb, #3a2c0c 60%, transparent); }
+.octavo-blocked h4 { margin: 0 0 6px; }
+.octavo-blank-quote { font-family: var(--font-text); line-height: 1.7; margin: 8px 0 12px; }
+.octavo-blank-word { cursor: pointer; border-radius: 3px; padding: 0 1px; }
+.octavo-blank-word:hover { background: var(--background-modifier-hover); }
+.octavo-blank-word.is-on { background: var(--text-selection); font-weight: var(--font-semibold); outline: 1px solid var(--interactive-accent); }
+.octavo-cardprev { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 10px; }
+.octavo-cardprev > div { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); padding: 10px 12px; font-size: var(--font-ui-small); background: var(--background-primary); }
+.octavo-cardprev-k { font-size: 11px; color: var(--text-faint); font-weight: 650; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 4px; }
+.octavo-permanent h3 { display: flex; align-items: center; gap: 8px; margin-top: 0; }
+.octavo-field { margin: 8px 0; }
+.octavo-field label { display: block; font-size: var(--font-ui-small); color: var(--text-muted); margin-bottom: 4px; }
+.octavo-field textarea { width: 100%; resize: vertical; }
+.octavo-pill { display: inline-flex; align-items: center; gap: 5px; margin: 0 6px 4px 0; padding: 2px 8px; border-radius: 999px; background: var(--background-modifier-hover); font-size: var(--font-ui-smaller); --icon-size: 12px; }
+.octavo-pro-card h3 { display: flex; align-items: center; gap: 8px; margin-top: 0; flex-wrap: wrap; }
+.octavo-pro-card-icon { display: inline-flex; color: #b07a00; --icon-size: 18px; }
+.octavo-pro-card-meter { display: flex; align-items: center; gap: 8px; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.octavo-pro-card-free { margin: 8px 0; padding: 8px 10px; border-radius: var(--radius-m); background: var(--background-secondary); font-size: var(--font-ui-small); }
+/* phones: reading tools open as a bottom sheet (design v7, screen 6) */
+.is-phone .modal.octavo-sheet { position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: 100%; max-width: 100%; max-height: 80vh; border-radius: 20px 20px 0 0; padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+.is-phone .modal.octavo-sheet::before { content: ''; display: block; width: 36px; height: 5px; border-radius: 3px; background: var(--background-modifier-border-hover); margin: 0 auto 10px; }
+
+/* ── Chapter study panel (design v7, screen 4) ─────────────────────────────── */
+.octavo-study { padding: var(--size-4-3) var(--size-4-4); }
+.octavo-study-seg { display: flex; margin: 6px 0 12px; }
+.octavo-study-seg > button { flex: 1; }
+.octavo-study-cmp { font-weight: var(--font-semibold); margin: 10px 0 6px; }
+.octavo-chk { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); }
+.octavo-chk.is-toggle { cursor: pointer; }
+.octavo-chk-m { flex: none; width: 20px; height: 20px; border-radius: 50%; display: flex; align-items: center; justify-content: center; --icon-size: 13px; }
+.octavo-chk-m.is-q { color: var(--text-muted); --icon-size: 16px; }
+.octavo-chk-m.is-ok { background: var(--color-green); color: #fff; }
+.octavo-chk-m.is-miss { border: 2px solid var(--background-modifier-border-hover); }
+.octavo-chk-s { font-size: var(--font-ui-smaller); color: var(--text-muted); margin-top: 2px; }
+.octavo-study .octavo-field textarea, .octavo-study .octavo-field input { width: 100%; }
+
+/* ── Simple mode (design v7, screen 7) ─────────────────────────────── */
+.octavo-simple-mode .octavo-hide-simple { display: none; }
+.octavo-simple-switch { display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-ui-smaller); color: var(--text-muted); margin-right: 6px; cursor: pointer; white-space: nowrap; }
+.octavo-four-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--background-modifier-border); cursor: pointer; }
+.octavo-four-n { margin-left: auto; font-size: var(--font-ui-smaller); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+/* ── Calmer book notes (design v7, screen 7): long highlights three lines; Show more opens them; a "card" mark ── */
+body.octavo-clamp-long .callout[data-callout^="octavo-"]:not([data-callout="octavo-think"]):not(.is-open) .callout-content > p:first-of-type { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.octavo-showmore { background: transparent; box-shadow: none; border: 0; padding: 0; height: auto; color: var(--text-accent); font-size: var(--font-ui-smaller); cursor: pointer; }
+.octavo-card-tag::before { content: 'card'; }
+.octavo-card-tag { font-size: 11px; border-radius: 999px; padding: 1px 7px; background: var(--background-modifier-hover); color: var(--text-muted); margin-left: 6px; white-space: nowrap; font-weight: normal; }
+
+/* ── Highlights panel grouped by chapter ─────────────────────────────── */
+.octavo-hl-group { display: flex; width: 100%; align-items: center; gap: 8px; border: 0; box-shadow: none; background: transparent; padding: 8px 2px; height: auto; font-weight: var(--font-semibold); text-align: left; border-top: 1px solid var(--background-modifier-border); white-space: normal; }
+.octavo-hl-group-chev { display: inline-flex; color: var(--text-faint); --icon-size: 14px; transition: transform .15s; }
+.octavo-hl-group.is-open .octavo-hl-group-chev { transform: rotate(90deg); }
+.octavo-hl-group-n { color: var(--text-faint); font-weight: normal; font-size: var(--font-ui-smaller); white-space: nowrap; }

@@ -16,14 +16,14 @@ export async function collectDiagnostics(app: App, version: string): Promise<str
   add('obsidianApi', apiVersion)
   add('viewport', { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio })
 
-  const probe = document.body.createDiv()
+  const probe = activeDocument.body.createDiv()
   probe.addClass('octavo-safe-area-probe')
   const cs = getComputedStyle(probe)
   add('safeArea', { top: cs.paddingTop, right: cs.paddingRight, bottom: cs.paddingBottom, left: cs.paddingLeft })
   probe.remove()
 
   add('icon.octavo.registered', getIconIds().includes('octavo'))
-  add('ribbon.octavo.present', !!document.querySelector('[aria-label="Octavo library"]'))
+  add('ribbon.octavo.present', !!activeDocument.querySelector('[aria-label="Octavo library"]'))
 
   try { await loadPdfJs(); add('pdfjs.core', 'ok') } catch (e) { add('pdfjs.core', `failed: ${(e as Error).message}`) }
   add('pdfjs.viewerGlobal', !!(window as unknown as { pdfjsViewer?: unknown }).pdfjsViewer)
@@ -36,7 +36,7 @@ export async function collectDiagnostics(app: App, version: string): Promise<str
   }
 
   add('iframe.srcdoc', await new Promise<string>(resolve => {
-    const f = document.body.createEl('iframe')
+    const f = activeDocument.body.createEl('iframe')
     f.addClass('octavo-hidden-probe')
     const done = (v: string) => { f.remove(); resolve(v) }
     window.setTimeout(() => done('timeout'), 3000)

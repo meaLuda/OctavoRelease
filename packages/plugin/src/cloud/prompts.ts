@@ -36,18 +36,17 @@ export function markPrompted(seen: string[], kind: PromptKind, bookId: string): 
   return next.length > MAX_SEEN ? next.slice(next.length - MAX_SEEN) : next
 }
 
-export interface PromptCopy { text: string; action: string }
+export interface PromptCopy { text: string; action: string; pro: boolean }
 
-/** Banner text and main action for each moment, depending on whether the reader has Cloud. */
-export function promptCopy(kind: PromptKind, onCloud: boolean, isStub = false): PromptCopy {
-  if (kind === 'big') return onCloud
-    ? { text: 'Over Obsidian Sync\'s 5 MB limit? Keep this book in Octavo Cloud.', action: 'Move to Octavo Cloud' }
-    : { text: 'Over Obsidian Sync\'s 5 MB limit? Keep it in Octavo Cloud.', action: 'Learn more' }
-  if (kind === 'scan') return onCloud
-    ? (isStub ? { text: 'This looks like a scan. Make it searchable with OCR.', action: 'Run OCR' }
-      : { text: 'This looks like a scan. Move it to Octavo Cloud to make it searchable with OCR.', action: 'Move to Octavo Cloud' })
-    : { text: 'Make this scan searchable with OCR (Cloud).', action: 'Learn more' }
-  return onCloud
-    ? { text: 'Natural voices are included in your Octavo Cloud plan.', action: 'Use natural voices' }
-    : { text: 'Natural voices with Octavo Cloud.', action: 'Learn more' }
+/**
+ * Banner text and its action. Everyone gets the action itself (Pro features can be tried 4 times free); `pro` shows
+ * the badge when the reader's plan does not include it.
+ */
+export function promptCopy(kind: PromptKind, included: boolean, _isStub = false): PromptCopy {
+  const pro = !included
+  if (kind === 'big') return { text: 'Over Obsidian Sync\'s 5 MB limit? Keep this book in your Cloud library.', action: 'Move to Octavo Cloud', pro }
+  if (kind === 'scan') return { text: 'This looks like a scan. Make it searchable with OCR.', action: 'Make searchable (OCR)', pro }
+  return included
+    ? { text: 'Natural voices are included in your plan.', action: 'Use natural voices', pro }
+    : { text: 'Natural voices read the book more clearly than system voices.', action: 'Use natural voices', pro }
 }

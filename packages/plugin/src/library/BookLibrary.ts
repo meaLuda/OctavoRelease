@@ -1,10 +1,11 @@
 import { App, TFile, normalizePath, moment, Notice } from 'obsidian'
 import {
-  parseHighlights, upsertHighlight, removeHighlight, parseSubpath, formatCfiSubpath, formatPdfSubpath,
+  parseHighlights, relinkHighlight, upsertHighlight, removeHighlight, parseSubpath, formatCfiSubpath, formatPdfSubpath,
   HIGHLIGHTS_HEADING, type Highlight, type ParsedHighlight, type Subpath,
 } from '@octavo/shared'
 import type { OctavoSettings } from '../settings'
 import { groupDuplicates, mergeHighlightBlocks, mergeProps, propText, type NoteInfo } from './dedupe'
+import { mirrorFolder, placeholderFits, planNoteMove } from './follow'
 
 export interface RepairResult { groups: number; removed: number; highlights: number; links: number }
 
@@ -40,7 +41,16 @@ export class BookLibrary {
   /** Notes created or adopted this session (book path / `id:<octavo-id>` → note path). Survives reindex while the metadata cache catches up. */
   private recent = new Map<string, string>()
   private indexed = false
+  /** A book renamed or moved outside Obsidian found its note again: title, and how many highlight links were fixed. */
+  onReconnected?: (title: string, links: number) => void
   constructor(private app: App, private settings: () => OctavoSettings, private save: () => Promise<void> = async () => {}) {}
+
+  /** The folder for book notes ("Book notes folder"), and where this book's note goes (mirror mode follows the book). */
+  private notesFolder(): string { return normalizePath(this.settings().booksFolder || 'Books') }
+  private folderForBook(book: TFile): string {
+    const s = this.settings()
+    return s.notes?.layout === 'mirror' ? normalizePath(mirrorFolder(book.path, this.notesFolder(), s.library?.folders ?? [])) : this.notesFolder()
+  }
 
   /** Rebuild the book→note index from frontmatter `book` links. */
   reindex(): void {
@@ -100,9 +110,9 @@ export class BookLibrary {
   }
 
   /** octavo-id and book link of a note, from the metadata cache or (not indexed yet) the file's own frontmatter. */
-  private async noteKeys(f: TFile): Promise<{ id?: string; book?: unknown } | null> {
+  private async noteKeys(f: TFile): Promise<{ id?: string; book?: unknown; title?: string } | null> {
     const fm = this.app.metadataCache.getFileCache(f)?.frontmatter
-    if (fm) return { id: fm['octavo-id'] != null ? String(fm['octavo-id']) : undefined, book: fm.book }
+    if (fm) return { id: fm['octavo-id'] != null ? String(fm['octavo-id']) : undefined, book: fm.book, title: fm.title != null ? propText(fm.title) : undefined }
     const md = await this.app.vault.cachedRead(f).catch(() => '')
     const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(md)?.[1]
     if (!head) return null
@@ -111,30 +121,106 @@ export class BookLibrary {
       if (!m) return undefined
       try { return m.startsWith('"') ? String(JSON.parse(m)) : m.replace(/^'(.*)'$/, '$1') } catch { return m }
     }
-    return { id: val('octavo-id'), book: val('book') }
+    return { id: val('octavo-id'), book: val('book'), title: val('title') }
   }
 
-  /** Is this note the book's note: same octavo-id (and not linked to another book), or linked to this book? */
-  private async isNoteOf(f: TFile, book: TFile, id: string): Promise<boolean> {
+  /**
+   * Is this note the book's note: linked to this book; or, when its book link no longer resolves (the book was renamed
+   * or moved outside Obsidian), the same octavo-id, or a Library placeholder id (`lib-<size>`) whose size and title fit.
+   */
+  private async isNoteOf(f: TFile, book: TFile, meta: Pick<BookMeta, 'id' | 'title'>): Promise<boolean> {
     const k = await this.noteKeys(f)
     if (!k?.id) return false
     const linked = this.resolveBookLink(k.book, f.path)
     if (linked) return linked.path === book.path
-    return !!id && k.id === id
+    if (meta.id && k.id === meta.id) return true
+    return placeholderFits(k.id, book.stat?.size ?? -1, k.title ?? '', [meta.title, book.basename].filter(Boolean))
   }
 
   /** Slow path before creating a note: scan notes' frontmatter (cache, or the file itself when not indexed yet). */
-  private async findExisting(book: TFile, id: string): Promise<TFile | null> {
-    const recent = this.recent.get(`id:${id}`)
+  private async findExisting(book: TFile, meta: Pick<BookMeta, 'id' | 'title'>): Promise<TFile | null> {
+    const recent = this.recent.get(`id:${meta.id}`)
     const r = recent ? this.app.vault.getAbstractFileByPath(recent) : null
-    if (r instanceof TFile && await this.isNoteOf(r, book, id)) return r
-    const folder = normalizePath(this.settings().booksFolder || 'Books') + '/'
+    if (r instanceof TFile && await this.isNoteOf(r, book, meta)) return r
+    const folder = this.notesFolder() + '/'
     for (const f of this.app.vault.getMarkdownFiles()) {
       // notes the cache has not indexed are read only in the book notes folder
       if (!this.app.metadataCache.getFileCache(f) && !f.path.startsWith(folder)) continue
-      if (await this.isNoteOf(f, book, id)) return f
+      if (await this.isNoteOf(f, book, meta)) return f
     }
     return null
+  }
+
+  /**
+   * The note's book link names another place than the book (renamed or moved outside Obsidian). A link that names the
+   * book itself but doesn't resolve yet is the metadata cache catching up, not a move.
+   */
+  private linkIsStale(v: unknown, sourcePath: string, book: TFile): boolean {
+    const resolved = this.resolveBookLink(v, sourcePath)
+    if (resolved) return resolved.path !== book.path
+    if (typeof v !== 'string') return false
+    const m = /^\[\[([^\]|#]+)/.exec(v.trim()) ?? /^\[[^\]]*\]\(([^)#]+)\)/.exec(v.trim())
+    const target = (m ? decodeURI(m[1]) : v).trim()
+    const name = book.path.slice(book.path.lastIndexOf('/') + 1)
+    return target !== book.path && target !== name && target !== book.basename
+  }
+
+  /**
+   * The note was found for a book whose link in it no longer resolves (renamed or moved outside Obsidian): point the
+   * book link and every highlight's ↗ link at the book again. Links are written by the same code that writes them for
+   * new highlights; the octavo-id is kept (synced stats merge by largest value, so a removed key would come back).
+   */
+  async reconnect(book: TFile, note: TFile): Promise<number> {
+    const link = this.app.fileManager.generateMarkdownLink(book, note.path).replace(/^!/, '')
+    await this.setProps(note, { book: link })
+    let fixed = 0
+    await this.app.vault.process(note, md => {
+      let out = md
+      // only each ↗ line changes: folded markers and lines the reader typed in a block stay as written
+      for (const h of parseHighlights(md)) {
+        const next = relinkHighlight(out, h.id, this.linkFor(book, note, h))
+        if (next === out) continue
+        out = next
+        fixed++
+      }
+      return out
+    })
+    this.onReconnected?.(propText(this.getProps(note).title ?? book.basename), fixed)
+    return fixed
+  }
+
+  /**
+   * Mirror mode: after a book was moved inside Obsidian, its note follows, if it is still where mirror mode put it for
+   * the old path. Safe to run twice (a note already in place does not move). Returns the new path, or null.
+   */
+  async moveNoteForBook(oldPath: string, newPath: string): Promise<string | null> {
+    const s = this.settings()
+    if (s.notes?.layout !== 'mirror') return null
+    const book = this.app.vault.getAbstractFileByPath(newPath)
+    const note = book instanceof TFile ? this.noteFor(book) : null
+    if (!note) return null
+    const to = planNoteMove(oldPath, newPath, note.path, this.notesFolder(), s.library?.folders ?? [])
+    if (!to || this.app.vault.getAbstractFileByPath(to)) return null
+    await this.ensureFolder(to.slice(0, to.lastIndexOf('/')))
+    await this.app.fileManager.renameFile(note, to)
+    if (book instanceof TFile) this.remember(book, '', note)
+    return to
+  }
+
+  /** Book notes whose book link no longer resolves (the book was deleted, or moved or renamed outside Obsidian). */
+  missingBooks(): Array<{ note: TFile; title: string }> {
+    const out: Array<{ note: TFile; title: string }> = []
+    for (const f of this.app.vault.getMarkdownFiles()) {
+      const fm = this.app.metadataCache.getFileCache(f)?.frontmatter
+      if (!fm?.['octavo-id'] || fm['octavo-export'] || !fm.book) continue
+      if (!this.resolveBookLink(fm.book, f.path)) out.push({ note: f, title: propText(fm.title ?? f.basename) })
+    }
+    return out.sort((a, b) => a.title.localeCompare(b.title))
+  }
+
+  /** Every book note with its book (for Reorganize). */
+  notesWithBooks(): Array<{ note: string; book: string }> {
+    return this.allBooks().map(x => ({ note: x.note.path, book: x.book.path }))
   }
 
   bookForNote(note: TFile): TFile | null {
@@ -168,18 +254,25 @@ export class BookLibrary {
   }
 
   private async ensureNoteOnce(book: TFile, meta: BookMeta): Promise<TFile> {
-    const existing = this.noteFor(book) ?? await this.findExisting(book, meta.id)
-    if (existing) { this.remember(book, meta.id, existing); return existing }
+    const indexed = this.noteFor(book)
+    const existing = indexed ?? await this.findExisting(book, meta)
+    if (existing) {
+      this.remember(book, meta.id, existing)
+      // found by id or fingerprint, not by its book link: the book was renamed or moved outside Obsidian
+      if (!indexed && this.settings().notes?.reconnect !== false && this.linkIsStale((await this.noteKeys(existing))?.book, existing.path, book))
+        await this.reconnect(book, existing)
+      return existing
+    }
     const adopted = await this.adoptOrphan(book, meta)
     if (adopted) return adopted
-    const folder = normalizePath(this.settings().booksFolder || 'Books')
+    const folder = this.folderForBook(book)
     await this.ensureFolder(folder)
     let path = normalizePath(`${folder}/${sanitize(meta.title || book.basename)}.md`)
     for (let i = 2; ; i++) {
       const at = this.app.vault.getAbstractFileByPath(path)
       if (!at) break
       // a note for this very book already sits at the target path (cache not caught up): reuse it
-      if (at instanceof TFile && await this.isNoteOf(at, book, meta.id)) { this.remember(book, meta.id, at); return at }
+      if (at instanceof TFile && await this.isNoteOf(at, book, meta)) { this.remember(book, meta.id, at); return at }
       path = normalizePath(`${folder}/${sanitize(meta.title || book.basename)} ${i}.md`)
     }
     const link = this.app.fileManager.generateMarkdownLink(book, path).replace(/^!/, '')
@@ -212,7 +305,7 @@ export class BookLibrary {
 
   /** Notes created by an import (no linked book yet) are adopted when a book with the same title is opened. */
   private async adoptOrphan(book: TFile, meta: BookMeta): Promise<TFile | null> {
-    const folder = normalizePath(this.settings().booksFolder || 'Books')
+    const folder = this.notesFolder()
     const key = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim()
     const want = [key(meta.title || ''), key(book.basename)].filter(Boolean)
     // the same title, or one with a subtitle added ("The Great Gatsby" / "The Great Gatsby A Novel"); not a title that
@@ -302,7 +395,7 @@ export class BookLibrary {
     return n
   }
 
-  private async ensureFolder(folder: string): Promise<void> {
+  async ensureFolder(folder: string): Promise<void> {
     if (!folder || this.app.vault.getAbstractFileByPath(folder)) return
     const parts = folder.split('/')
     for (let i = 1; i <= parts.length; i++) {

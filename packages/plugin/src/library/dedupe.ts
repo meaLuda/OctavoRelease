@@ -1,4 +1,4 @@
-import { parseHighlights, HIGHLIGHTS_HEADING } from '@octavo/shared'
+import { findAttachments, insertAttachment, parseHighlights, HIGHLIGHTS_HEADING } from '@octavo/shared'
 
 /**
  * Duplicate book notes (two notes for one book, e.g. "X.md" and "X 2.md"):
@@ -49,8 +49,29 @@ export function groupDuplicates<T extends NoteInfo>(notes: T[]): DuplicateGroup<
   return out
 }
 
-/** Append the duplicates' highlight blocks to the kept note's Highlights section, skipping ids it already has. */
+/**
+ * Append the duplicates' highlight blocks to the kept note's Highlights section, skipping ids it already has. Think with
+ * blocks and permanent-note links come along under their highlight, unless the kept note already has the same one.
+ */
 export function mergeHighlightBlocks(keepMd: string, dupMds: string[]): { md: string; added: number } {
+  const merged = mergeBlocks(keepMd, dupMds)
+  let md = merged.md
+  // a block is the same when its text is: identical blocks are kept once, a duplicate's different answers are kept too
+  const key = (text: string, a: { kind: string; for: string }) => `${a.kind}:${a.for}:${text.replace(/\s+/g, ' ').trim()}`
+  for (const dup of dupMds) {
+    const dupLines = dup.split('\n')
+    for (const a of findAttachments(dup)) {
+      const text = dupLines.slice(a.lines[0], a.lines[1]).join('\n')
+      const lines = md.split('\n')
+      const have = new Set(findAttachments(md).map(x => key(lines.slice(x.lines[0], x.lines[1]).join('\n'), x)))
+      if (have.has(key(text, a))) continue
+      md = insertAttachment(md, a.for, text)
+    }
+  }
+  return { md, added: merged.added }
+}
+
+function mergeBlocks(keepMd: string, dupMds: string[]): { md: string; added: number } {
   const have = new Set(parseHighlights(keepMd).map(h => h.id))
   const blocks: string[] = []
   for (const md of dupMds) {

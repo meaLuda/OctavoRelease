@@ -1,8 +1,22 @@
-import { addIcon, FileView, Plugin, TFile, WorkspaceLeaf, MarkdownView, Notice, Menu, requestUrl, moment, normalizePath, Platform, type App, type TAbstractFile } from 'obsidian'
-import { Pace, computeStreak, parseHighlights as parseHighlightsFresh, buildLiteratureNote, refreshLiteratureNote, resolveLiteratureNotePath, EXPORT_BOOK_ID, citekeyFrom, type Highlight, type CopyFormat, type LiteratureInput } from '@octavo/shared'
+import { addIcon, FileView, Plugin, TFile, TFolder, WorkspaceLeaf, MarkdownView, Notice, Menu, requestUrl, moment, normalizePath, Platform, requireApiVersion, type App, type TAbstractFile } from 'obsidian'
+import { Pace, computeStreak, parseHighlights as parseHighlightsFresh, buildLiteratureNote, refreshLiteratureNote, resolveLiteratureNotePath, EXPORT_BOOK_ID, citekeyFrom, attachmentsOf, type Highlight, type CopyFormat, type LiteratureInput } from '@octavo/shared'
 import { upgradeLayouts } from './pdf/layout'
-import { DEFAULT_SETTINGS, mergeSyncedStats, type OctavoSettings } from './settings'
+import { mergeSettings, mergeSyncedStats, type OctavoSettings } from './settings'
 import { BookLibrary, BOOK_EXTENSIONS, isBookFile } from './library/BookLibrary'
+import { renamePathKeys } from './library/pathKeys'
+import { notesFolderRename } from './library/follow'
+import { MirrorMoves } from './library/mirrorMoves'
+import { MissingBooksModal, ReorganizeModal, renameNotesFolder } from './library/followModals'
+import { aiRoute, defineRoute, resolveAiRoute, showProBadge, type ProFeature } from './cloud/pro'
+import { menuTitle, proBadge } from './cloud/proUi'
+import { actionById } from './reader/actions'
+import { BlankWordModal, ChooseFourModal, PermanentNoteModal, ThinkModal, type ToolHost } from './reader/toolsUi'
+import { STUDY_VIEW, StudyView } from './reader/StudyView'
+import { CalmNotes } from './reader/calmNotes'
+import { groupNoteByChapter } from './reader/noteGroups'
+import { appendCardParagraphs } from './reader/cards'
+import { askToConfirm, registerRatingType } from './compat'
+import type { PopoverOptions } from './reader/ui'
 import { propText } from './library/dedupe'
 import { hoursMinutes } from './library/stats'
 import { EpubView, EPUB_VIEW } from './epub/EpubView'
@@ -12,8 +26,8 @@ import { MarkdownModal, TextPromptModal } from './reader/modals'
 import { registerShelf, ensureLibraryBase } from './library/shelf'
 import { ImportModal } from './library/ImportModal'
 import { LibraryView, LIBRARY_VIEW } from './library/LibraryView'
-import { askAI, aiConfigured } from './ai/ask'
-import { BYO_PROMPTS, cardsFileHeader, cardsPath, hostedFooter, newCardLines, parseCards, type AiFeature, type AiInput, type Card } from './ai/hosted'
+import { askAI } from './ai/ask'
+import { BYO_PROMPTS, cardsPath, hostedFooter, newCardLines, parseCards, parseQuestions, parseThink, type AiFeature, type AiInput, type Card, type ThinkInput } from './ai/hosted'
 import { CloudClient } from './cloud/CloudClient'
 import { besideLeaf } from './platform'
 import { collectDiagnostics } from './diagnostics'
@@ -44,6 +58,7 @@ export default class OctavoPlugin extends Plugin {
   library!: BookLibrary
   pace!: Pace
   cloud!: CloudClient
+  settingTab?: OctavoSettingTab
   customFontUrl: string | null = null
   private lastMarkdownLeaf: WorkspaceLeaf | null = null
   private statusEl: HTMLElement | null = null
@@ -57,10 +72,16 @@ export default class OctavoPlugin extends Plugin {
   async onload() {
     // Register views first (synchronously) so Obsidian can restore open book tabs on startup.
     addIcon('octavo', OCTAVO_ICON)
+    // Obsidian 1.13 wants --callout-color as a real CSS colour; styles.css gives rgb() values under this class, set on
+    // the main window and every popout window (book notes open there too).
+    const calloutCss = (doc: Document) => doc.body.toggleClass('octavo-callout-css-color', requireApiVersion('1.13.0'))
+    calloutCss(activeDocument)
+    this.registerEvent(this.app.workspace.on('window-open', (_w, win) => calloutCss(win.document)))
     this.registerView(EPUB_VIEW, leaf => new EpubView(leaf, this))
     this.registerView(PDF_VIEW, leaf => new PdfView(leaf, this))
     this.registerView(LIBRARY_VIEW, leaf => new LibraryView(leaf, this))
     this.registerView(STATS_VIEW, leaf => new StatsView(leaf, this))
+    this.registerView(STUDY_VIEW, leaf => new StudyView(leaf, this))
     this.dict = new OfflineDictionary(this.app, this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`, () => this.vocabularyPath())
     for (const ext of BOOK_EXTENSIONS) {
       try { this.registerExtensions([ext], EPUB_VIEW) }
@@ -68,8 +89,13 @@ export default class OctavoPlugin extends Plugin {
     }
     this.ready = this.loadSettings()
     await this.ready
+    this.applyNoteLook()
+    this.applySimple()
+    new CalmNotes(this).register()
+    this.registerEvent(this.app.workspace.on('window-open', (_w, win) => win.document.body.toggleClass('octavo-clamp-long', this.settings.notes.clampLong)))
     this.pace = Pace.fromJSON(this.settings.pace)
     this.library = new BookLibrary(this.app, () => this.settings, () => this.saveSettings())
+    this.library.onReconnected = (title, links) => new Notice(`Reconnected ${title}. It was moved outside Obsidian. Book link and ${links} highlight link${links === 1 ? '' : 's'} updated.`, 8000)
     this.cloud = new CloudClient(this)
     this.cloud.watchLabels()
 
@@ -82,11 +108,13 @@ export default class OctavoPlugin extends Plugin {
     this.pdfEmbeds.register()
 
     this.addRibbonIcon('octavo', 'Octavo library', () => void this.openLibrary())
-    this.addSettingTab(new OctavoSettingTab(this.app, this))
+    this.settingTab = new OctavoSettingTab(this.app, this)
+    this.addSettingTab(this.settingTab)
     this.registerCommands()
     this.registerFileMenu()
 
     this.app.workspace.onLayoutReady(() => {
+      void registerRatingType(this)
       this.library.reindex()
       // the first index can run before every note is parsed: rebuild it once metadata is resolved
       this.afterMetadataResolved(() => {
@@ -101,17 +129,30 @@ export default class OctavoPlugin extends Plugin {
     })
     this.registerEvent(this.app.metadataCache.on('changed', f => this.library.indexNote(f)))
     this.registerEvent(this.app.vault.on('delete', (f: TAbstractFile) => this.library.forgetNote(f.path)))
+    const mirror = new MirrorMoves({
+      delay: (fn, ms) => { window.setTimeout(fn, ms) },
+      now: () => Date.now(),
+      plan: (from, to) => notesFolderRename(from, to, normalizePath(this.settings.booksFolder || 'Books'), this.settings.library.folders),
+      moveFolder: (from, to) => renameNotesFolder(this.app, from, to),
+      moveNote: (from, to) => this.library.moveNoteForBook(from, to),
+      log: e => console.error('Octavo: note move failed', e),
+    })
     this.registerEvent(this.app.vault.on('rename', (f: TAbstractFile, old: string) => {
-      if (f instanceof TFile && isBookFile(f)) {
-        this.library.renameBook(old, f.path)
-        // hidden books and Continue reading dismissals are kept by path: carry them over
-        const lib = this.settings.library
-        const i = lib.hidden.indexOf(old)
-        const dismissed = lib.continueDismissed?.[old]
-        if (i >= 0) lib.hidden[i] = f.path
-        if (dismissed !== undefined) { const cd = { ...lib.continueDismissed }; delete cd[old]; cd[f.path] = dismissed; lib.continueDismissed = cd }
-        if (i >= 0 || dismissed !== undefined) void this.saveSettings()
-      } else { this.library.forgetNote(old); if (f instanceof TFile) this.library.indexNote(f) }
+      const book = f instanceof TFile && isBookFile(f)
+      if (book) this.library.renameBook(old, f.path)
+      else if (f instanceof TFile) { this.library.forgetNote(old); this.library.indexNote(f) }
+      // pins, Up next, hidden books, dismissals (by book path) and folder filters (by folder path) follow the move;
+      // a renamed folder moves everything under it at once, so the per-file events after it change nothing
+      if (book || f instanceof TFolder) {
+        const r = renamePathKeys(this.settings.library, old, f.path, f instanceof TFolder)
+        if (r.changed) { this.settings.library = r.lib; void this.saveSettings() }
+        if (f instanceof TFolder) this.onFolderRenamed(old, f.path)
+      }
+      // mirror mode: the book's note follows a move made inside Obsidian, once Obsidian's rename has settled
+      if (this.settings.notes.layout === 'mirror') {
+        if (f instanceof TFolder) mirror.folderRenamed(old, f.path)
+        else if (book) mirror.bookRenamed(old, f.path)
+      }
     }))
     this.registerEvent(this.app.workspace.on('active-leaf-change', leaf => {
       if (leaf?.view instanceof MarkdownView) this.lastMarkdownLeaf = leaf
@@ -119,7 +160,95 @@ export default class OctavoPlugin extends Plugin {
     this.registerInterval(window.setInterval(() => this.updateStatus(), 60_000))
   }
 
+  // ───────────────────────── Octavo Pro entry points ─────────────────────────
+
+  /** The Pro badge shows on a feature the reader's plan doesn't include; on AI only when it would run on Octavo AI. */
+  proBadgeShown(f: ProFeature): boolean {
+    // signed out there is no /v1/me: whether the AI plan is on sale comes from the public offer endpoint
+    if (f === 'ai' && aiRoute(this.settings, this.cloud.aiForSaleKnown) !== 'octavo') return false
+    return showProBadge(f, this.cloud.signedIn ? this.cloud.ent?.tier ?? 'free' : undefined)
+  }
+
+  /** The selection menu's options: Simple mode, and the Pro badge on actions that would use a paid service. */
+  /**
+   * Simple mode (design v7, screen 7): the selection menu shows four chosen actions and More; the reader header keeps
+   * fewer buttons, the footer only the percentage, and AI, study and stats commands wait until it is switched off.
+   */
+  async setSimple(on: boolean) {
+    this.settings.simple.on = on
+    await this.saveSettings()
+    this.applySimple()
+    this.refreshReaders()
+  }
+
+  applySimple() {
+    const on = this.settings.simple.on
+    activeDocument.body.toggleClass('octavo-simple-mode', on)
+    this.app.workspace.iterateAllLeaves(l => { const d = l.view.containerEl.ownerDocument; if (d !== activeDocument) d.body.toggleClass('octavo-simple-mode', on) })
+  }
+
+  popoverOptions(): PopoverOptions {
+    return {
+      simple: this.settings.simple,
+      chooseFour: this.settings.simple.on ? () => void new ChooseFourModal(this.app, this.settings.simple.four).result().then(async four => { if (four) { this.settings.simple.four = four; await this.saveSettings() } }) : undefined,
+      decorate: (id, el) => {
+        const pro = actionById(id)?.pro
+        const show = pro === 'ai' ? this.proBadgeShown('ai') : pro === 'tts' ? this.settings.tts.engine === 'cloud' && this.proBadgeShown('tts') : false
+        if (!show) return null
+        if (el) proBadge(el, true)
+        return 'Pro'
+      },
+    }
+  }
+
+  /** A menu item title for a Pro feature: the badge in Obsidian's menus, " · Pro" in native menus. */
+  proMenuTitle(label: string, f: ProFeature): string | DocumentFragment {
+    const native = !!(this.app.vault as unknown as { getConfig?(key: string): unknown }).getConfig?.('nativeMenus')
+    return menuTitle(label, this.proBadgeShown(f), activeDocument, native)
+  }
+
+  /** The Cloud library (Library button, commands). */
+  async cloudLibrary() { await this.cloud.browse() }
+
+  /** "Move to Octavo Cloud" (book and file menus). */
+  async moveToCloud(file: TFile) { await this.cloud.uploadBook(file) }
+
+  /** "Make searchable (OCR)" (book menu, PDF menu, scan tip). */
+  async makeSearchable(file: TFile) { await this.cloud.makeSearchable(file) }
+
+  /** Opens Octavo's settings on a tab (the upgrade card's "Add my key" opens AI). */
+  openSettings(tab: 'reading' | 'library' | 'highlights' | 'ai' | 'pro') {
+    this.settingTab?.show(tab)
+    const setting = (this.app as App & { setting?: { open(): void; openTabById(id: string): void } }).setting
+    setting?.open()
+    setting?.openTabById(this.manifest.id)
+  }
+
+  /** The free way from an upgrade card: a key of your own (AI settings), or the system voices for read aloud. */
+  useFreePath(f: ProFeature) {
+    if (f === 'ai') { this.openSettings('ai'); return }
+    if (f === 'tts') { this.settings.tts.engine = 'system'; void this.saveSettings(); new Notice('Read aloud now uses your system voices. They are free and work offline.') }
+  }
+
+  /** KOReader sync: set the password KOReader signs in with (Settings → Pro). */
+  async koreaderPassword() { await this.cloud.setKoreaderPassword() }
+
+  /** Book notes look (CSS only, the note is unchanged): long highlights show three lines and Show more. */
+  applyNoteLook() {
+    const on = this.settings.notes.clampLong
+    activeDocument.body.toggleClass('octavo-clamp-long', on)
+    this.app.workspace.iterateAllLeaves(l => { const d = l.view.containerEl.ownerDocument; if (d !== activeDocument) d.body.toggleClass('octavo-clamp-long', on) })
+  }
+
+  /** A folder was renamed: open Library views move their folder shelf with it. */
+  private onFolderRenamed(from: string, to: string) {
+    for (const leaf of this.app.workspace.getLeavesOfType(LIBRARY_VIEW)) if (leaf.view instanceof LibraryView) leaf.view.folderRenamed(from, to)
+  }
+
   onunload() {
+    activeDocument.body.removeClass('octavo-callout-css-color')
+    activeDocument.body.removeClass('octavo-clamp-long')
+    activeDocument.body.removeClass('octavo-simple-mode')
     if (this.customFontUrl) URL.revokeObjectURL(this.customFontUrl)
   }
 
@@ -145,23 +274,7 @@ export default class OctavoPlugin extends Plugin {
   }
 
   private applySettings(data: Partial<OctavoSettings>) {
-    const d = DEFAULT_SETTINGS
-    this.settings = {
-      ...d, ...data,
-      goals: { ...d.goals, ...data.goals },
-      stats: { ...d.stats, ...data.stats, minutesByBook: { ...data.stats?.minutesByBook } },
-      tts: { ...d.tts, ...data.tts },
-      ai: { ...d.ai, ...data.ai },
-      cloud: { ...d.cloud, ...data.cloud },
-      library: { ...d.library, ...data.library },
-      copyTemplates: { ...d.copyTemplates, ...data.copyTemplates },
-      overrides: { ...data.overrides },
-      bookThemes: { ...data.bookThemes },
-      bookTextSizes: { ...data.bookTextSizes },
-      dailyHighlights: { ...d.dailyHighlights, ...data.dailyHighlights, shown: { ...data.dailyHighlights?.shown } },
-      pdfLayouts: { ...data.pdfLayouts },
-      tapZones: Array.isArray(data.tapZones) && data.tapZones.length === 9 ? data.tapZones : d.tapZones,
-    }
+    this.settings = mergeSettings(data)
     if (data.textSize == null) {
       // text size used to be saved per theme: keep the size of the theme in use, for every theme
       this.settings.textSize = data.overrides?.[this.settings.theme]?.fontSize ?? 100
@@ -237,7 +350,7 @@ export default class OctavoPlugin extends Plugin {
       if (!(f instanceof TFile) || !isBookFile(f)) return
       menu.addItem(i => i.setTitle('Open in Octavo').setIcon('book-open').onClick(() => void this.openInOctavo(f, this.app.workspace.getLeaf('tab'))))
       if (this.library.noteFor(f)) menu.addItem(i => i.setTitle('Export highlights to note').setIcon('file-output').onClick(() => void this.exportHighlights(f)))
-      if (this.cloud.signedIn) menu.addItem(i => i.setTitle('Move to Octavo Cloud library').setIcon('cloud-upload').onClick(() => void this.cloud.uploadBook(f)))
+      menu.addItem(i => i.setTitle(this.proMenuTitle('Move to Octavo Cloud', 'library')).setIcon('cloud-upload').onClick(() => void this.moveToCloud(f)))
     }))
   }
 
@@ -288,7 +401,7 @@ export default class OctavoPlugin extends Plugin {
       id: 'summarise-chapter', name: 'Summarise chapter into book note',
       checkCallback: checking => {
         const v = this.activeReader()
-        if (!v) return false
+        if (!v || this.settings.simple.on) return false
         if (!checking) void this.summariseChapter(v)
         return true
       },
@@ -297,7 +410,7 @@ export default class OctavoPlugin extends Plugin {
       id: 'flashcards-from-highlights', name: 'Flashcards from highlights',
       checkCallback: checking => {
         const v = this.activeReader()
-        if (!v) return false
+        if (!v || this.settings.simple.on) return false
         if (!checking) void this.flashcards(v)
         return true
       },
@@ -311,13 +424,14 @@ export default class OctavoPlugin extends Plugin {
         return true
       },
     })
-    this.addCommand({ id: 'reading-stats', name: 'Open reading stats', icon: 'bar-chart-3', callback: () => void this.openStats() })
+    this.addCommand({ id: 'reading-stats', name: 'Open reading stats', icon: 'bar-chart-3', checkCallback: checking => { if (this.settings.simple.on) return false; if (!checking) void this.openStats(); return true } })
+    this.addCommand({ id: 'simple-mode', name: 'Toggle Simple mode', icon: 'leaf', callback: () => void this.setSimple(!this.settings.simple.on) })
     this.addCommand({ id: 'daily-highlights', name: 'Add highlights from my books to today\'s daily note', icon: 'sparkles', callback: () => void this.addDailyHighlights(false) })
     this.addCommand({
       id: 'story-so-far', name: 'Story so far: a recap up to your page', icon: 'history',
       checkCallback: checking => {
         const v = this.activeReader()
-        if (!v) return false
+        if (!v || this.settings.simple.on) return false
         if (!checking) void this.recap(v)
         return true
       },
@@ -335,7 +449,21 @@ export default class OctavoPlugin extends Plugin {
     this.addCommand({ id: 'reading-goal', name: 'Show reading goal and streak', callback: () => this.showGoal() })
     this.addCommand({ id: 'year-in-review', name: 'Write my year in review', callback: () => void this.yearInReview().catch(e => new Notice(`Could not write the year in review: ${(e as Error).message}`)) })
     this.addCommand({ id: 'cloud-sign-in', name: 'Sign in to cloud', callback: () => void this.cloud.signIn() })
-    this.addCommand({ id: 'cloud-library', name: 'Browse cloud library', callback: () => void this.cloud.browse() })
+    this.addCommand({ id: 'cloud-library', name: 'Browse Cloud library', callback: () => void this.cloudLibrary() })
+    this.addCommand({ id: 'study-chapter', name: 'Study this chapter', checkCallback: checking => {
+      const v = this.activeReader()
+      if (!v || this.settings.simple.on) return false
+      if (!checking) void this.openStudy(v)
+      return true
+    } })
+    this.addCommand({ id: 'group-note-by-chapter', name: 'Group book note by chapter…', checkCallback: checking => {
+      const note = this.activeReader()?.bookNote ?? this.app.workspace.getActiveFile()
+      if (!note || !this.app.metadataCache.getFileCache(note)?.frontmatter?.['octavo-id']) return false
+      if (!checking) void this.groupByChapter(note)
+      return true
+    } })
+    this.addCommand({ id: 'reorganize-book-notes', name: 'Reorganize book notes…', callback: () => new ReorganizeModal(this.app, this).open() })
+    this.addCommand({ id: 'find-missing-books', name: 'Find missing books', callback: () => new MissingBooksModal(this.app, this).open() })
   }
 
   // ───────────────────────── copy formats, citation, literature-note export ─────────────────────────
@@ -480,17 +608,22 @@ export default class OctavoPlugin extends Plugin {
     return this.app.workspace.getActiveViewOfType(EpubView) ?? this.app.workspace.getActiveViewOfType(PdfView)
   }
 
-  private get hostedAi() { return this.settings.ai.provider === 'octavo' }
+  /** AI actions go to Octavo AI (Pro + AI, or a free try) rather than a key of the reader's own. */
+  private get hostedAi() { return aiRoute(this.settings, this.cloud.aiForSaleKnown) === 'octavo' }
 
-  /** AI is set up (Octavo AI signed in, or a provider of your own); no notice. */
-  aiAvailable(): boolean { return aiConfigured(this.settings) }
+  /** AI can run: a key of your own, or Octavo AI (signed in or not: a click offers the free tries); no notice. */
+  aiAvailable(): boolean { return aiRoute(this.settings, this.cloud.aiForSaleKnown) !== 'off' }
 
-  /** Tells the user how to turn AI on; false when it isn't set up. */
-  private aiReady(): boolean {
-    if (aiConfigured(this.settings)) return true
-    new Notice(this.hostedAi
-      ? 'Octavo AI: sign in to Octavo Cloud (Settings → Octavo → Cloud) with a Cloud + AI plan.'
-      : 'Octavo: choose an AI provider in settings (Octavo AI with Cloud + AI, your own key, or local Ollama).')
+  /**
+   * Before an AI action. A key of your own (or Ollama): go, free. Octavo AI: sign in, a free try, or the upgrade card.
+   * Neither: say how to turn AI on.
+   */
+  private async aiGo(): Promise<boolean> {
+    // the server is asked whether Pro + AI is on sale only when no AI provider is chosen (own keys never ask)
+    const route = await resolveAiRoute(this.settings, this.cloud.aiForSaleKnown, () => this.cloud.aiForSale())
+    if (route === 'own') return true
+    if (route === 'octavo') return this.cloud.requirePro('ai')
+    new Notice('Octavo: choose an AI provider in settings: your own key, local Ollama, or Octavo AI with Pro + AI.')
     return false
   }
 
@@ -500,11 +633,26 @@ export default class OctavoPlugin extends Plugin {
    */
   async runAi(feature: AiFeature, input: AiInput, byoPrompt: () => string, onText?: (t: string) => void): Promise<{ text: string; cards: Card[]; footer: string }> {
     if (this.hostedAi) {
-      const r = await this.cloud.ai(feature, input)
-      return { text: (r.text ?? '').trim(), cards: r.cards ?? [], footer: hostedFooter(r) }
+      try {
+        const r = await this.cloud.ai(feature, input)
+        return { text: (r.text ?? '').trim(), cards: r.cards ?? [], footer: hostedFooter(r) }
+      } catch (e) {
+        // tries used up (or not offered): the upgrade card, with "Add my key" as the free way
+        await this.cloud.handleProError(e, 'ai')
+        throw e
+      }
     }
     const text = await askAI(this.settings, byoPrompt(), onText)
     return { text: text.trim(), cards: feature === 'flashcards' ? parseCards(text) : [], footer: '' }
+  }
+
+  /** runAi for Define: never shows the upgrade card (Define never offers a try). */
+  private async runAiNoTrial(feature: AiFeature, input: AiInput, byoPrompt: () => string, onText?: (t: string) => void) {
+    if (this.hostedAi) {
+      const r = await this.cloud.ai(feature, input)
+      return { text: (r.text ?? '').trim(), cards: r.cards ?? [], footer: hostedFooter(r) }
+    }
+    return { text: (await askAI(this.settings, byoPrompt(), onText)).trim(), cards: [] as Card[], footer: '' }
   }
 
   private aiError(e: unknown): string {
@@ -521,27 +669,32 @@ export default class OctavoPlugin extends Plugin {
     let footer = ''
     modal.open()
     let failed: unknown = null
-    try {
-      if (aiConfigured(this.settings)) {
-        const r = await this.runAi('explain', { text: word, context },
+    // Define is never a Pro feature: AI only with your own key or a plan that includes Octavo AI, never on a free
+    // try; and when the AI fails, the dictionary still answers.
+    if (defineRoute(aiRoute(this.settings, this.cloud.aiForSaleKnown), this.cloud.ent?.tier) === 'ai') {
+      try {
+        const r = await this.runAiNoTrial('explain', { text: word, context },
           () => `Define "${word}" briefly as used in this sentence. One or two lines, no preamble.\n\nSentence: ${context}`, t => modal.setMarkdown(t))
         defn = r.text
         footer = r.footer
-      } else {
+      } catch (e) { failed = e; defn = '' }
+    }
+    if (!defn) {
+      try {
         // "Monday" and "Paris" exist only capitalised, "word," only without its comma: try each form until one answers
         for (const form of lookupForms(word)) {
           const res = await requestUrl({ url: `https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(form)}`, throw: false })
           defn = res.status === 200 ? wiktionaryDefinition(res.json) : ''
-          if (defn) break
+          if (defn) { footer = failed ? '*From Wiktionary: the AI could not answer.*' : ''; break }
         }
-      }
-    } catch (e) { failed = e; defn = '' }
+      } catch (e) { failed ??= e; defn = '' }
+    }
     if (defn) { void this.dict.put(word, defn); modal.setMarkdown(`${defn}${footer ? `\n\n${footer}` : ''}`); return }
     // offline, or nothing found: a definition kept from an earlier lookup or the Vocabulary note
     const kept = await this.dict.get(word)
     if (kept) { defn = kept; modal.setMarkdown(`${kept}\n\n*Saved definition (offline).*`); return }
-    // your own provider's error (bad key, quota, wrong model) is shown, not hidden behind the dictionary
-    if (failed && aiConfigured(this.settings)) { modal.setMarkdown(this.aiError(failed)); return }
+    // nothing anywhere: say why the AI could not help, if it was asked
+    if (failed && defineRoute(aiRoute(this.settings, this.cloud.aiForSaleKnown), this.cloud.ent?.tier) === 'ai') { modal.setMarkdown(`No definition found for **${word}**. ${this.aiError(failed)}`); return }
     if (this.lookUpNatively()) { modal.close(); return }
     modal.setMarkdown(failed
       ? `No connection, and **${word}** has not been looked up on this device before. Words you look up while online are kept for offline use.`
@@ -569,7 +722,7 @@ export default class OctavoPlugin extends Plugin {
 
   /** Translate a passage with AI; the translation can be copied or kept in the book note. */
   async translate(text: string, title: string) {
-    if (!this.aiReady() || !text.trim()) return
+    if (!text.trim() || !(await this.aiGo())) return
     const to = this.translateTarget()
     let out = ''
     const modal = new MarkdownModal(this.app, `Translation · ${to}`, '*Translating…*', [
@@ -587,7 +740,7 @@ export default class OctavoPlugin extends Plugin {
 
   /** "Story so far": a spoiler-free recap of what the reader has passed, from the reader's own material. */
   async recap(view: EpubView | PdfView) {
-    if (!this.aiReady()) return
+    if (!(await this.aiGo())) return
     const input = await view.recapInput()
     if (!input?.recent.trim()) { new Notice('Octavo: read a little first, then ask for the story so far.'); return }
     let out = ''
@@ -664,7 +817,7 @@ export default class OctavoPlugin extends Plugin {
 
   /** Ask: explains the passage (no spoilers), then offers a follow-up question about it. */
   async ask(selection: string, context: string, title: string, fraction: number) {
-    if (!this.aiReady()) return
+    if (!(await this.aiGo())) return
     let answer = ''
     const modal = new MarkdownModal(this.app, 'Ask', '*Thinking…*', [
       { label: 'Ask a question', run: () => void this.askQuestion(selection, context, title, fraction) },
@@ -703,7 +856,7 @@ export default class OctavoPlugin extends Plugin {
 
   /** Summarise a selection; the summary can be kept in the book note. */
   async summarise(selection: string, title: string) {
-    if (!this.aiReady() || !selection.trim()) return
+    if (!selection.trim() || !(await this.aiGo())) return
     let summary = ''
     const modal = new MarkdownModal(this.app, 'Summary', '*Summarising…*', [
       { label: 'Save to book note', cta: true, run: () => void this.saveAnswer(title, selection, summary, 'Summaries') },
@@ -718,7 +871,7 @@ export default class OctavoPlugin extends Plugin {
 
   /** "Summarise chapter into book note": the current chapter, appended under "## Chapter summaries". */
   async summariseChapter(view: EpubView | PdfView) {
-    if (!this.aiReady()) return
+    if (!(await this.aiGo())) return
     const ch = await view.chapterForAi()
     const note = view.bookNote
     if (!ch?.text.trim() || !note) { new Notice('Octavo: open a chapter first.'); return }
@@ -734,7 +887,7 @@ export default class OctavoPlugin extends Plugin {
 
   /** "Flashcards from highlights": Spaced Repetition `Q::A` lines in `Books/<Title> cards.md` (vocabulary-writer style). */
   async flashcards(view: EpubView | PdfView) {
-    if (!this.aiReady()) return
+    if (!(await this.aiGo())) return
     const highlights = view.highlightsForAi()
     if (!highlights.length) { new Notice('Octavo: this book has no highlights yet.'); return }
     const title = view.bookTitle
@@ -745,13 +898,93 @@ export default class OctavoPlugin extends Plugin {
       if (!r.cards.length) throw new Error('No cards came back. Try again.')
       const path = normalizePath(cardsPath(this.settings.booksFolder, title))
       const existing = this.app.vault.getAbstractFileByPath(path)
-      const file = existing instanceof TFile ? existing : await this.app.vault.create(path, cardsFileHeader(title))
-      const lines = newCardLines(r.cards, await this.app.vault.read(file))
-      if (lines.length) await this.app.vault.append(file, `${lines.join('\n')}\n`)
+      const lines = newCardLines(r.cards, existing instanceof TFile ? await this.app.vault.read(existing) : '')
+      // the shared card writer: each card its own paragraph, so a Blank word card next to it is never merged into it
+      const file = await this.writeCards(title, lines)
       notice.hide()
       new Notice(`${lines.length ? `Added ${lines.length} card${lines.length === 1 ? '' : 's'}` : 'No new cards'} in ${file.path}${r.footer ? `\n${r.footer.replace(/\*/g, '')}` : ''}`, 8000)
     } catch (e) { notice.hide(); new Notice(this.aiError(e), 10000) }
   }
+
+  // ───────────────────────── reading tools ─────────────────────────
+
+  /** One turn of Think with's "Ask me": Octavo AI (a free try per session, or Pro + AI) or your own key. */
+  async thinkTurn(input: ThinkInput, source: 'octavo' | 'own'): Promise<{ reply: string; done: boolean }> {
+    if (source === 'octavo') {
+      try { const r = await this.cloud.ai('think', input); return { reply: (r.reply ?? r.text ?? '').trim(), done: !!r.done } } catch (e) { await this.cloud.handleProError(e, 'ai'); throw e }
+    }
+    return parseThink(await askAI(this.settings, BYO_PROMPTS.think(input)))
+  }
+
+  /** Questions to read a chapter for, suggested by AI (Octavo AI or your own key). */
+  async chapterQuestions(text: string, title: string, bookTitle: string): Promise<string[]> {
+    if (!(await this.aiGo())) return []
+    const input = { text, title, bookTitle }
+    if (this.hostedAi) {
+      try { return (await this.cloud.ai('questions', input)).questions ?? [] } catch (e) { await this.cloud.handleProError(e, 'ai'); throw e }
+    }
+    return parseQuestions(await askAI(this.settings, BYO_PROMPTS.questions(input)))
+  }
+
+  /** Adds cards (cloze paragraphs or Q::A lines) to `<book notes folder>/<Title> cards.md`, one paragraph each. */
+  async writeCards(title: string, paragraphs: string[]): Promise<TFile> {
+    const path = normalizePath(cardsPath(this.settings.booksFolder, title))
+    const existing = this.app.vault.getAbstractFileByPath(path)
+    if (existing instanceof TFile) { await this.app.vault.process(existing, md => appendCardParagraphs(md, title, paragraphs)); return existing }
+    await this.library.ensureFolder(path.slice(0, path.lastIndexOf('/')))
+    return this.app.vault.create(path, appendCardParagraphs('', title, paragraphs))
+  }
+
+  /** "Review now": the book's cards file, then the Spaced Repetition plugin's review of that note (when it is installed). */
+  async reviewCards(title: string) {
+    const f = this.app.vault.getAbstractFileByPath(normalizePath(cardsPath(this.settings.booksFolder, title)))
+    if (!(f instanceof TFile)) { new Notice('No cards for this book yet.'); return }
+    await this.app.workspace.getLeaf('tab').openFile(f)
+    const commands = (this.app as App & { commands?: { executeCommandById(id: string): boolean; commands: Record<string, unknown> } }).commands
+    const id = 'obsidian-spaced-repetition:srs-review-flashcards-in-note'
+    if (commands?.commands[id]) commands.executeCommandById(id)
+    else new Notice('These cards are for the Spaced Repetition plugin. Install it to review them; it reads ==word== as a blank.')
+  }
+
+  /** Before a highlight goes: its Think with answers or permanent-note link go with it, so Octavo asks first. */
+  async confirmRemoveHighlight(note: TFile | null, id: string): Promise<boolean> {
+    if (!note) return true
+    const a = attachmentsOf(await this.app.vault.cachedRead(note), id)
+    if (!a.answered && !a.permanent) return true
+    const what = [a.answered ? 'your Think with answers' : '', a.permanent ? 'the link to its permanent note' : ''].filter(Boolean).join(' and ')
+    return askToConfirm(this.app, 'Remove this highlight?', `Its ${what} will be removed from the book note too.${a.permanent ? ' The permanent note itself stays.' : ''}`, 'Remove')
+  }
+
+  /** Chapter study for the reader's current chapter, in a side panel (the right sidebar; a drawer on phones). */
+  async openStudy(view: EpubView | PdfView) {
+    const ctx = view.studyContext()
+    if (!ctx) { new Notice('Octavo: open the book’s note first (highlight something, or wait a moment).'); return }
+    let leaf = this.app.workspace.getLeavesOfType(STUDY_VIEW)[0]
+    if (!leaf) { leaf = this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf('split'); await leaf.setViewState({ type: STUDY_VIEW, active: true }) }
+    await this.app.workspace.revealLeaf(leaf)
+    if (leaf.view instanceof StudyView) await leaf.view.setContext(ctx)
+  }
+
+  /** Key points of a chapter, from an AI summary (Octavo AI or your own key), for Chapter study's comparison. */
+  async chapterKeyPoints(text: string, title: string): Promise<string[]> {
+    if (!(await this.aiGo())) return []
+    const r = await this.runAi('chapter', { text, title }, () => BYO_PROMPTS.chapter(title, text))
+    return r.text.split('\n').map(l => /^\s*(?:[-*•]|\d+[.)])\s+(.+)$/.exec(l)?.[1]?.replace(/\*\*/g, '').trim() ?? '').filter(Boolean).slice(0, 10)
+  }
+
+  /** Opt-in: chapter headings in a book note's Highlights, shown first; nothing changes until confirmed. */
+  async groupByChapter(note: TFile) {
+    const r = groupNoteByChapter(await this.app.vault.read(note))
+    if (!r.changed) { new Notice(r.headings ? 'This book note is already grouped by chapter.' : 'No highlights with chapters to group.'); return }
+    const ok = await askToConfirm(this.app, 'Group this book note by chapter?', `Adds ${r.headings} chapter heading${r.headings === 1 ? '' : 's'} to the Highlights of “${note.basename}”, so each chapter can be folded. Highlights and notes are not changed. New highlights are still added at the end.`, 'Add headings')
+    if (!ok) return
+    await this.app.vault.process(note, md => groupNoteByChapter(md).md)
+    new Notice(`Grouped “${note.basename}” by chapter.`)
+  }
+
+  openThink(host: ToolHost, h: Highlight) { new ThinkModal(this.app, this, host, h).open() }
+  openBlankWord(host: ToolHost, h: Highlight, pick?: { word: string; index: number }) { new BlankWordModal(this.app, this, host, h, pick).open() }
+  openPermanentNote(host: ToolHost, h: Highlight) { new PermanentNoteModal(this.app, this, host, h).open() }
 
   /** Keep an AI answer: appended under "## <heading>" in the book note, quoting the passage. */
   private async saveAnswer(title: string, passage: string, answer: string, heading = 'Ask') {

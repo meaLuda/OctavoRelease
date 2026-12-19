@@ -1,5 +1,6 @@
 import { Notice, setIcon, type TFile } from 'obsidian'
-import { hasCloud } from '@octavo/shared'
+import { unlocks } from '../cloud/pro'
+import { proBadge } from '../cloud/proUi'
 import type OctavoPlugin from '../main'
 import { markPrompted, promptCopy, shouldPrompt, type PromptContext, type PromptKind } from '../cloud/prompts'
 
@@ -20,17 +21,19 @@ export async function maybeCloudPrompt(plugin: OctavoPlugin, root: HTMLElement, 
   // Only signed-in users ever reach the server here, and only once a hint is due.
   try { if (cloud.signedIn && !cloud.ent) await cloud.refresh().catch(() => null) } finally { inFlight.delete(key) }
   if (!root.isConnected || !shouldPrompt(s, kind, bookId, ctx) || root.querySelector('.octavo-cloud-banner')) return
-  const onCloud = hasCloud(cloud.ent?.tier)
+  const feature = kind === 'big' ? 'library' : kind === 'scan' ? 'ocr' : 'tts'
+  const included = unlocks(cloud.ent?.tier, feature)
   s.promptsSeen = markPrompted(s.promptsSeen, kind, bookId)
   void plugin.saveSettings()
 
-  const copy = promptCopy(kind, onCloud, ctx.isStub)
+  const copy = promptCopy(kind, included, ctx.isStub)
   const bar = root.createDiv({ cls: 'octavo-cloud-banner', attr: { role: 'status' } })
   bar.addEventListener('pointerdown', e => e.stopPropagation())
   bar.addEventListener('click', e => e.stopPropagation())
   setIcon(bar.createSpan({ cls: 'octavo-cloud-banner-icon' }), 'cloud')
   bar.createSpan({ cls: 'octavo-cloud-banner-text', text: copy.text })
   const action = bar.createEl('button', { cls: 'mod-cta', text: copy.action })
+  if (copy.pro) proBadge(action)
   const dismiss = bar.createEl('button', { cls: 'clickable-icon octavo-cloud-banner-close', attr: { 'aria-label': 'Dismiss' } })
   setIcon(dismiss, 'x')
   const close = () => bar.remove()
@@ -47,13 +50,13 @@ export async function maybeCloudPrompt(plugin: OctavoPlugin, root: HTMLElement, 
   window.setTimeout(fade, 20000)
   action.addEventListener('click', () => {
     close()
-    if (!onCloud) { window.open(SITE_PRICING_URL); return }
-    if (kind === 'big') void cloud.uploadBook(file)
-    else if (kind === 'scan') void (ctx.isStub ? cloud.requestOcr(file) : cloud.uploadBook(file))
+    // the action itself: the Pro check (sign in, a free try, or the upgrade card) happens there
+    if (kind === 'big') void plugin.moveToCloud(file)
+    else if (kind === 'scan') void plugin.makeSearchable(file)
     else {
       s.tts.engine = 'cloud'
       void plugin.saveSettings()
-      new Notice('Natural voices are on. Start read-aloud again to hear them.')
+      new Notice('Natural voices are on. Start read aloud again to hear them.')
     }
   })
 }

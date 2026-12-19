@@ -99,7 +99,7 @@ export interface OctavoSettings {
   pace: unknown
   tts: { voice: string; rate: number; engine: 'system' | 'cloud'; cloudVoice: string }
   /**
-   * provider 'octavo' = Octavo AI (Cloud + AI, no key). allowFallback lets Octavo AI use DeepSeek when Gemini is down.
+   * provider 'octavo' = Octavo AI (Pro + AI, no key). allowFallback lets Octavo AI use DeepSeek when Gemini is down.
    * octavoDefaulted: Octavo AI was made the default once for a Cloud + AI account (a later choice is kept).
    */
   /** apiKey, model and baseUrl belong to the current provider; `saved` keeps each other provider's own, so a key never goes to a different provider. */
@@ -110,7 +110,7 @@ export interface OctavoSettings {
   autoScrollSpeed: number
   /** PDF: a drag or trackpad scroll on a page wider than the view keeps to its first direction. */
   pdfScrollLock: boolean
-  /** Small, dismissible Octavo Cloud hints in the reader (big book, scanned PDF, read-aloud). */
+  /** Small, dismissible Octavo Pro hints in the reader (big book, scanned PDF, read-aloud). */
   cloudPrompts: boolean
   /** Hints already shown, as `kind:<book id>` (each shows at most once per book). */
   promptsSeen: string[]
@@ -120,13 +120,31 @@ export interface OctavoSettings {
   exportFolder: string
   exportNoteTemplate: string
   exportHighlightTemplate: string
+  /**
+   * Book notes. layout 'mirror' keeps each note in a folder that mirrors its book's folder (moved with the book when it
+   * is moved inside Obsidian). reconnect: a renamed or moved book finds its note again. clampLong: long highlights show
+   * three lines and Show more. permanentFolder: where permanent notes go ('' = Obsidian's folder for new notes).
+   */
+  notes: { layout: 'single' | 'mirror'; reconnect: boolean; clampLong: boolean; permanentFolder: string }
+  /** Simple mode: the selection menu shows four chosen actions and More; AI, study and stats stay hidden until switched off. */
+  simple: { on: boolean; four: string[] }
+  /** Think with: write questions into the note, or ask them one at a time with AI; the method chosen last. */
+  think: { mode: 'note' | 'ai'; method: string }
   library: {
     folders: string[] // empty = whole vault
     /** "Where are your books?" was shown once (first library open); never asked again. */
     foldersAsked?: boolean
     hidden: string[] // book paths hidden from the library
+    /** Book paths pinned to the top of the Library, in pin order. Carried over on rename like `hidden`. */
+    pinned: string[]
+    /** The order chosen for "Want to read" books (Up next). Only an order: the status lives in the book note. */
+    upNext: string[]
+    /** Each top-level folder with books shows as a shelf chip (`f:<path>`). */
+    folderShelves: boolean
+    /** Finished books leave the All shelf (they stay on the Finished shelf). */
+    hideFinished: boolean
     minPdfMB: number // PDFs smaller than this are treated as documents unless they have a book note
-    mode: 'grid' | 'list'
+    mode: 'grid' | 'compact' | 'list'
     size: number // card width px
     sort: 'recent' | 'title' | 'author' | 'progress' | 'added'
     /** Saved filters shown as chips. */
@@ -197,7 +215,45 @@ export const DEFAULT_SETTINGS: OctavoSettings = {
   exportFolder: 'Books',
   exportNoteTemplate: DEFAULT_EXPORT_NOTE_TEMPLATE,
   exportHighlightTemplate: DEFAULT_EXPORT_HIGHLIGHT_TEMPLATE,
-  library: { folders: [], hidden: [], minPdfMB: 2, mode: 'grid', size: 150, sort: 'recent', smart: [], watch: true, cloudFolder: 'Library' },
+  notes: { layout: 'single', reconnect: true, clampLong: true, permanentFolder: '' },
+  simple: { on: false, four: ['note', 'copyLink', 'define', 'think'] },
+  think: { mode: 'note', method: 'inversion' },
+  library: { folders: [], hidden: [], pinned: [], upNext: [], folderShelves: true, hideFinished: false, minPdfMB: 2, mode: 'grid', size: 150, sort: 'recent', smart: [], watch: true, cloudFolder: 'Library' },
+}
+
+/**
+ * Saved settings (this device's, or a newer file from another device) over the defaults. Nested blocks are merged one
+ * level deep so a file from an older version gets every new default; nothing returned shares an array or object
+ * with DEFAULT_SETTINGS.
+ */
+export function mergeSettings(data: Partial<OctavoSettings>): OctavoSettings {
+  const d = DEFAULT_SETTINGS
+  const four = Array.isArray(data.simple?.four) && data.simple.four.length === 4 && data.simple.four.every(x => typeof x === 'string') ? data.simple.four : d.simple.four
+  const list = (v: unknown, dv: string[]) => (Array.isArray(v) ? v.filter(x => typeof x === 'string') : dv).slice()
+  return {
+    ...d, ...data,
+    goals: { ...d.goals, ...data.goals },
+    stats: { ...d.stats, ...data.stats, minutesByBook: { ...data.stats?.minutesByBook } },
+    tts: { ...d.tts, ...data.tts },
+    ai: { ...d.ai, ...data.ai },
+    cloud: { ...d.cloud, ...data.cloud },
+    library: {
+      ...d.library, ...data.library,
+      hidden: list(data.library?.hidden, d.library.hidden), pinned: list(data.library?.pinned, d.library.pinned), upNext: list(data.library?.upNext, d.library.upNext),
+      folders: list(data.library?.folders, d.library.folders), smart: [...(data.library?.smart ?? d.library.smart)],
+    },
+    notes: { ...d.notes, ...data.notes },
+    simple: { ...d.simple, ...data.simple, four: [...four] },
+    think: { ...d.think, ...data.think },
+    copyTemplates: { ...d.copyTemplates, ...data.copyTemplates },
+    overrides: { ...data.overrides },
+    bookThemes: { ...data.bookThemes },
+    bookTextSizes: { ...data.bookTextSizes },
+    dailyHighlights: { ...d.dailyHighlights, ...data.dailyHighlights, shown: { ...data.dailyHighlights?.shown } },
+    pdfLayouts: { ...data.pdfLayouts },
+    tapZones: Array.isArray(data.tapZones) && data.tapZones.length === 9 ? data.tapZones : [...d.tapZones],
+    promptsSeen: [...(data.promptsSeen ?? d.promptsSeen)],
+  }
 }
 
 /**

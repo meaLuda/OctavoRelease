@@ -17,7 +17,7 @@ export default defineConfig([
     rules: {
       'obsidianmd/ui/sentence-case': ['warn', {
         enforceCamelCaseLower: true,
-        brands: [...DEFAULT_BRANDS, 'Octavo Cloud', 'Octavo AI', 'Octavo Reader', 'Octavo', 'KOReader', 'Kindle', 'Readest', 'DeepSeek', 'Ollama', 'Kokoro', 'Elton', 'Weave', 'Annotator', 'PDF++', 'Cloud + AI', 'Zotero Integration', 'Obsidian Sync Standard', 'PDFs', 'EPUBs'],
+        brands: [...DEFAULT_BRANDS, 'Octavo Cloud', 'Octavo AI', 'Octavo Reader', 'Octavo', 'KOReader', 'Kindle', 'Readest', 'DeepSeek', 'Ollama', 'Kokoro', 'Elton', 'Weave', 'Annotator', 'PDF++', 'Cloud + AI', 'Pro + AI', 'Octavo Pro', 'Up next', 'Spaced Repetition', 'Send to Octavo', 'Finder', 'Cloud library', 'Simple mode', 'Zotero Integration', 'Obsidian Sync Standard', 'PDFs', 'EPUBs'],
         acronyms: [...DEFAULT_ACRONYMS, 'EPUB', 'OCR', 'GB', 'MB'],
         ignoreWords: ['China'],
         // quoted menu labels / sample output, and lowercase tag lists, keep their own casing

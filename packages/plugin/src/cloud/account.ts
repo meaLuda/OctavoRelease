@@ -14,14 +14,18 @@ export interface Me {
   quota?: MeQuota
   entitlement: string
   inbox?: string
-  /** Octavo AI credits this month (Cloud + AI only). */
+  /** Octavo AI credits this month (Pro + AI only). */
   ai?: { creditsLeft: number; resetsAt: string } | null
-  /** Cloud + AI can be bought (the server has it switched on). */
+  /** Pro + AI can be bought (the server has it switched on). */
   aiForSale?: boolean
+  /** The plan's name as the server says it (Octavo Pro, Octavo Pro + AI, Octavo Founder). */
+  planName?: string | null
+  /** Free tries of the Pro features this plan doesn't include. Absent from older servers; null when none apply. */
+  trials?: import('./pro').Trials | null
 }
 
 export const planName = (tier?: string) =>
-  tier === 'cloud_ai' ? 'Cloud + AI' : tier === 'founder' ? 'Founder (lifetime)' : tier === 'cloud' ? 'Cloud' : 'Free'
+  tier === 'cloud_ai' ? 'Pro + AI' : tier === 'founder' ? 'Founder (lifetime)' : tier === 'cloud' ? 'Octavo Pro' : 'Free'
 
 const num = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null
 
@@ -63,7 +67,7 @@ const fmtDate = (iso: string): string | null => {
   return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
-/** "Cloud · active · renews 3 Nov 2026" / "Cloud · cancelled · ends 3 Nov 2026" / "Founder (lifetime)". */
+/** "Octavo Pro · active · renews 3 Nov 2026" / "Octavo Pro · cancelled · ends 3 Nov 2026" / "Founder (lifetime)". */
 export function planLine(me: Pick<Me, 'tier' | 'status' | 'renewsAt' | 'endsAt' | 'isFounder'>): string {
   const parts = [planName(me.isFounder ? 'founder' : me.tier)]
   const status = me.status?.replace(/_/g, ' ')

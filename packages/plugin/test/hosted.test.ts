@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BYO_PROMPTS, cardLine, cardsFileHeader, cardsPath, hostedFooter, hostedRequest, newCardLines, parseCards } from '../src/ai/hosted'
+import { BYO_PROMPTS, cardLine, cardsFileHeader, cardsPath, hostedFooter, hostedRequest, newCardLines, parseCards, parseQuestions, parseThink } from '../src/ai/hosted'
 import { usageLine, usageMeters } from '../src/cloud/account'
 
 const body = (r: { body: string }) => JSON.parse(r.body)
@@ -56,5 +56,31 @@ describe('AI credits meter', () => {
     expect(usageMeters({ usage: { aiCredits: 300 }, quota: { ai: 1500 } }).map(m => [m.key, m.used, m.limit])).toEqual([['ai', '300', '1500']])
     expect(usageLine({ usage: { aiCredits: 3 }, quota: { ocr: 500, ai: 1500 } })).toBe('OCR 0/500 pages · AI 3/1500 credits')
     expect(usageMeters({ quota: { ai: 0 } })).toEqual([])
+  })
+})
+
+describe('Think with (Ask me) and chapter questions', () => {
+  it('requests: think carries the passage, the method, the exchanges so far and the session; questions the chapter', () => {
+    expect(body(hostedRequest('think', { passage: 'P', method: 'Inversion', history: [{ q: 'Q1', a: 'A1' }], session: 's1', bookTitle: 'B' }, true)))
+      .toEqual({ passage: 'P', method: 'Inversion', history: [{ q: 'Q1', a: 'A1' }], session: 's1', bookTitle: 'B', allowFallback: true })
+    expect(body(hostedRequest('questions', { text: 'c'.repeat(40_000), title: 'Ch II', bookTitle: 'B' }, false)))
+      .toEqual({ text: 'c'.repeat(32_000), title: 'Ch II', bookTitle: 'B', allowFallback: false })
+    expect(body(hostedRequest('think', { passage: 'p'.repeat(5_000), history: [], session: 's' }, true)).passage).toHaveLength(3_000)
+  })
+
+  it('own-key prompts: one open question at a time, never answering it; questions answerable from the chapter, no spoilers', () => {
+    const t = BYO_PROMPTS.think({ passage: 'P', method: 'Inversion', history: [{ q: 'Q1', a: 'A1' }], session: 's' })
+    expect(t).toMatch(/one open question/i)
+    expect(t).toMatch(/never answer your own question/i)
+    expect(t).toContain('You asked: Q1\nThe reader answered: A1')
+    expect(BYO_PROMPTS.questions({ text: 'T', title: 'Ch' })).toMatch(/3 to 8 questions.*under 25 words.*Never mention or hint at anything that happens after this chapter/s)
+  })
+
+  it('parses a think reply (JSON or plain text) and a questions list (JSON or lines)', () => {
+    expect(parseThink('```json\n{"reply":"Good point. What else?","done":false}\n```')).toEqual({ reply: 'Good point. What else?', done: false })
+    expect(parseThink('Just a question?')).toEqual({ reply: 'Just a question?', done: false })
+    expect(parseQuestions('{"questions":["Why A?","Why B?"]}')).toEqual(['Why A?', 'Why B?'])
+    expect(parseQuestions('1. Why A?\n2. Why B?\n- Why A?')).toEqual(['Why A?', 'Why B?'])
+    expect(parseQuestions(`["${'word '.repeat(30)}?","Short?"]`)).toEqual(['Short?'])
   })
 })

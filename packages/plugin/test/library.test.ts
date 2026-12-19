@@ -71,3 +71,89 @@ describe('BookLibrary.ensureNote', () => {
     expect(adopted).toEqual(['Books/The Great Gatsby A Novel.md'])
   })
 })
+
+describe('BookLibrary: notes follow the book', () => {
+  /** A small fake vault: notes with frontmatter, links that resolve only to books that exist. */
+  async function vault(notes: Array<{ path: string; fm: Record<string, unknown>; body?: string }>, books: string[], settings: Record<string, unknown> = {}) {
+    const { BookLibrary } = await import('../src/library/BookLibrary')
+    const { TFile } = await import('obsidian')
+    const files = new Map<string, any>()
+    const mkNote = (path: string, fm: Record<string, unknown>, body = '') => Object.assign(new TFile(), { path, extension: 'md', basename: path.split('/').pop()!.replace(/\.md$/, ''), fm, body, stat: { ctime: 1, size: 1 } })
+    for (const n of notes) files.set(n.path, mkNote(n.path, n.fm, n.body))
+    for (const b of books) files.set(b, Object.assign(new TFile(), { path: b, extension: b.split('.').pop(), basename: b.split('/').pop()!.replace(/\.[^.]+$/, ''), name: b.split('/').pop(), stat: { size: 1234567, ctime: 1 } }))
+    let creates = 0
+    const renamed: Array<[string, string]> = []
+    const app: any = {
+      vault: {
+        getAbstractFileByPath: (p: string) => files.get(p) ?? (/^(Books|Books\/_Reading Notes)$/.test(p) ? { path: p } : null),
+        getMarkdownFiles: () => [...files.values()].filter(f => f.extension === 'md'),
+        cachedRead: async (f: any) => f.body,
+        createFolder: async () => {},
+        create: async (p: string, body: string) => { creates++; const f = mkNote(p, {}, body); files.set(p, f); return f },
+        process: async (f: any, fn: (s: string) => string) => { f.body = fn(f.body) },
+      },
+      fileManager: {
+        generateMarkdownLink: (f: any, _src: string, sub = '', alias?: string) => `[[${f.path}${sub}${alias ? `|${alias}` : ''}]]`,
+        processFrontMatter: async (f: any, fn: (fm: any) => void) => { fn(f.fm) },
+        renameFile: async (f: any, to: string) => { renamed.push([f.path, to]); files.delete(f.path); f.path = to; files.set(to, f) },
+      },
+      metadataCache: {
+        getFileCache: (f: any) => (f.fm ? { frontmatter: f.fm } : null),
+        getFirstLinkpathDest: (link: string) => files.get(link) && files.get(link).extension !== 'md' ? files.get(link) : null,
+      },
+    }
+    const s = { booksFolder: 'Books/_Reading Notes', library: { folders: ['Books'] }, notes: { layout: 'single', reconnect: true }, stats: { finishedByYear: {} }, ...settings }
+    const lib = new BookLibrary(app, () => s as any)
+    return { lib, files, app, renamed, creates: () => creates }
+  }
+  const SIZE36 = (1234567).toString(36)
+
+  it('a Library note with a placeholder id finds its book again after a rename in Finder: no "Title 2.md"', async () => {
+    const v = await vault([{ path: 'Books/_Reading Notes/Edible Forest Gardens Vol 1.md', fm: { 'octavo-id': `lib-${SIZE36}`, book: '[[Books/Old name.pdf]]', title: 'Edible Forest Gardens Vol 1' } }], ['Books/03 Farming/Edible Forest Gardens Vol 1.pdf'])
+    const book = v.files.get('Books/03 Farming/Edible Forest Gardens Vol 1.pdf')
+    const note = await v.lib.ensureNote(book, { id: '9f2c4d6e8a0b1c3d', title: 'Edible Forest Gardens Vol 1', format: 'pdf' })
+    expect(note.path).toBe('Books/_Reading Notes/Edible Forest Gardens Vol 1.md')
+    expect(v.creates()).toBe(0)
+  })
+
+  it('reconnecting fixes the book link and every highlight link, keeps the id, and says what it did', async () => {
+    const { renderHighlight } = await import('@octavo/shared')
+    const h = { id: 'k3j2', color: 'yellow' as const, style: 'highlight' as const, created: 'c', anchor: { pdf: { page: 3, beginIndex: 1, beginOffset: 0, endIndex: 1, endOffset: 4 }, quote: { exact: 'Soil', prefix: '', suffix: '' } } }
+    const body = `---\nx\n---\n## Highlights\n\n${renderHighlight(h, '[[Books/Old name.pdf#page=3|↗]]')}\n`
+    const v = await vault([{ path: 'Books/_Reading Notes/Soil.md', fm: { 'octavo-id': `lib-${SIZE36}`, book: '[[Books/Old name.pdf]]', title: 'Soil' }, body }], ['Books/Farming/Soil.pdf'])
+    const said: Array<[string, number]> = []
+    v.lib.onReconnected = (title, links) => said.push([title, links])
+    const note: any = await v.lib.ensureNote(v.files.get('Books/Farming/Soil.pdf'), { id: 'realhash', title: 'Soil', format: 'pdf' })
+    expect(note.fm.book).toBe('[[Books/Farming/Soil.pdf]]')
+    expect(note.fm['octavo-id']).toBe(`lib-${SIZE36}`) // no id upgrade: synced stats merge by largest value
+    expect(note.body).toContain('[[Books/Farming/Soil.pdf#page=3')
+    expect(note.body).not.toContain('Old name')
+    expect(said).toEqual([['Soil', 1]])
+  })
+
+  it('two books with the same file name in different folders keep their own notes', async () => {
+    const v = await vault([{ path: 'Books/_Reading Notes/Notes.md', fm: { 'octavo-id': 'aaaa', book: '[[Books/A/Notes.pdf]]', title: 'Notes' } }], ['Books/A/Notes.pdf', 'Books/B/Notes.pdf'])
+    const other = await v.lib.ensureNote(v.files.get('Books/B/Notes.pdf'), { id: 'bbbb', title: 'Notes', format: 'pdf' })
+    expect(other.path).toBe('Books/_Reading Notes/Notes 2.md')
+  })
+
+  it('mirror mode: a new note goes to the folder mirroring its book', async () => {
+    const v = await vault([], ['Books/03 Farming & Homesteading/Edible.pdf'], { notes: { layout: 'mirror', reconnect: true } })
+    const note = await v.lib.ensureNote(v.files.get('Books/03 Farming & Homesteading/Edible.pdf'), { id: 'x', title: 'Edible', format: 'pdf' })
+    expect(note.path).toBe('Books/_Reading Notes/03 Farming & Homesteading/Edible.md')
+  })
+
+  it('mirror mode: a book moved inside Obsidian takes its note along, once', async () => {
+    const v = await vault([{ path: 'Books/_Reading Notes/03 Farming/Soil.md', fm: { 'octavo-id': 'x', book: '[[Books/07 Garden/Soil.pdf]]', title: 'Soil' } }], ['Books/07 Garden/Soil.pdf'], { notes: { layout: 'mirror', reconnect: true } })
+    v.lib.reindex()
+    expect(await v.lib.moveNoteForBook('Books/03 Farming/Soil.pdf', 'Books/07 Garden/Soil.pdf')).toBe('Books/_Reading Notes/07 Garden/Soil.md')
+    expect(await v.lib.moveNoteForBook('Books/03 Farming/Soil.pdf', 'Books/07 Garden/Soil.pdf')).toBeNull()
+    expect(v.renamed).toEqual([['Books/_Reading Notes/03 Farming/Soil.md', 'Books/_Reading Notes/07 Garden/Soil.md']])
+  })
+
+  it('one-folder mode never moves notes', async () => {
+    const v = await vault([{ path: 'Books/_Reading Notes/Soil.md', fm: { 'octavo-id': 'x', book: '[[Books/07 Garden/Soil.pdf]]', title: 'Soil' } }], ['Books/07 Garden/Soil.pdf'])
+    v.lib.reindex()
+    expect(await v.lib.moveNoteForBook('Books/03 Farming/Soil.pdf', 'Books/07 Garden/Soil.pdf')).toBeNull()
+  })
+})

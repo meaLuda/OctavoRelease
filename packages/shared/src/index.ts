@@ -1,6 +1,7 @@
 export * from './anchor'
 export * from './links'
 export * from './notes'
+export * from './attachments'
 export * from './bookid'
 export * from './pace'
 export * from './streak'

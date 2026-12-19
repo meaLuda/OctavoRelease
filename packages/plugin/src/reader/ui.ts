@@ -1,6 +1,7 @@
-import { setIcon, Platform } from 'obsidian'
+import { setIcon, Platform, Menu } from 'obsidian'
 import { HIGHLIGHT_COLORS, type HighlightColor } from '@octavo/shared'
 import { collectTags } from './tags'
+import { ACTIONS, actionById, splitActions, type ActionId } from './actions'
 
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, parent?: HTMLElement, text?: string) => {
   const e = createEl(tag)
@@ -30,6 +31,8 @@ export interface ChromeActions {
   prev(): void
   next(): void
   footerTap(): void
+  /** Simple mode (design v7, screen 7): the header switch, on desktop. */
+  simple?: { on(): boolean; toggle(): void }
 }
 
 /**
@@ -53,13 +56,24 @@ export class ReaderChrome {
   constructor(private root: HTMLElement, actions: ChromeActions, private autoHideMs: () => number, private onVisible: (visible: boolean) => void = () => {}) {
     this.top = el('div', 'octavo-topbar', root)
     const left = el('div', 'octavo-topbar-group', this.top)
-    iconButton(left, 'list', 'Contents', () => actions.toc())
-    iconButton(left, 'highlighter', 'Highlights & notes', () => actions.highlights())
+    // octavo-hide-simple: what Simple mode hides from the header (appearance, contents and search)
+    iconButton(left, 'list', 'Contents', () => actions.toc(), 'octavo-hide-simple')
+    iconButton(left, 'highlighter', 'Highlights & notes', () => actions.highlights(), 'octavo-hide-simple')
     this.title = el('div', 'octavo-title', this.top)
     const right = el('div', 'octavo-topbar-group', this.top)
-    iconButton(right, 'search', 'Search in book', () => actions.search())
+    if (actions.simple && !Platform.isPhone) {
+      const sw = el('label', 'octavo-simple-switch', right)
+      const cb = el('input', '', sw)
+      cb.type = 'checkbox'
+      cb.checked = actions.simple.on()
+      cb.setAttribute('aria-label', 'Simple mode')
+      el('span', '', sw, 'Simple mode')
+      cb.addEventListener('click', e => e.stopPropagation())
+      cb.addEventListener('change', () => actions.simple!.toggle())
+    }
+    iconButton(right, 'search', 'Search in book', () => actions.search(), 'octavo-hide-simple')
     this.speakBtn = iconButton(right, 'audio-lines', 'Read aloud', () => actions.speak())
-    iconButton(right, 'type', 'Themes & settings', () => actions.appearance())
+    iconButton(right, 'type', 'Themes & settings', () => actions.appearance(), 'octavo-hide-simple')
     this.bookmarkBtn = iconButton(right, 'bookmark', 'Bookmark this page', () => actions.bookmark())
     iconButton(right, 'more-horizontal', 'More', e => actions.more(e))
 
@@ -153,17 +167,33 @@ export interface PopoverActions {
   card?: () => void
   remove?: () => void
   openInNote?: () => void
+  /** Think with: questions on the passage (written into the note, or asked one at a time with AI). */
+  think?: () => void
+  /** Blank word: a fill-in-the-blank card from a word of the highlight. */
+  blank?: () => void
+  /** Permanent note: the idea in the reader's own words, as its own note linked back here. */
+  permanent?: () => void
+}
+
+export interface PopoverOptions {
+  /** Simple mode: four chosen actions and More. */
+  simple?: { on: boolean; four: readonly string[] }
+  /** Adds a badge (the Pro badge) to an action's button or menu item, when it applies. */
+  decorate?: (id: ActionId, target: HTMLElement | null) => string | null
+  /** Simple mode's "Choose the four…", at the end of More. */
+  chooseFour?: () => void
 }
 
 /** Selection / highlight popover: five colours + underline + Note + Tags + Copy link + Define + Ask. */
 export class SelectionPopover {
   readonly el: HTMLElement
-  constructor(private root: HTMLElement) {
+  /** `options`: Simple mode and the Pro badge, read on every show so a settings change applies at once. */
+  constructor(private root: HTMLElement, private options: () => PopoverOptions = () => ({})) {
     this.el = el('div', 'octavo-popover', root)
     this.el.hide()
     this.el.addEventListener('pointerdown', e => e.stopPropagation())
   }
-  show(rect: DOMRect, actions: PopoverActions, current?: { color: HighlightColor; underline: boolean }): void {
+  show(rect: DOMRect, actions: PopoverActions, current?: { color: HighlightColor; underline: boolean }, opts: PopoverOptions = this.options()): void {
     const p = this.el
     p.empty()
     const row = el('div', 'octavo-popover-colors', p)
@@ -176,24 +206,27 @@ export class SelectionPopover {
     const u = iconButton(row, 'underline', 'Underline', () => actions.underline())
     if (current?.underline) u.addClass('is-active')
     const tools = el('div', 'octavo-popover-tools', p)
-    const tool = (icon: string, label: string, fn: (e: MouseEvent) => void) => {
+    const tool = (icon: string, label: string, fn: (e: MouseEvent) => void, id?: ActionId) => {
       const b = el('button', 'octavo-tool', tools)
       setIcon(el('span', '', b), icon)
       el('span', 'octavo-tool-label', b, label)
+      if (id) opts.decorate?.(id, b)
       b.addEventListener('click', e => { e.stopPropagation(); fn(e) })
     }
-    tool('sticky-note', 'Note', actions.note)
-    if (actions.tags) tool('tag', 'Tags', actions.tags)
-    tool('link', 'Copy link', actions.copyLink)
-    if (actions.copyAs) tool('clipboard-copy', 'Copy as…', actions.copyAs)
-    tool('book-a', 'Define', actions.define)
-    tool('sparkles', 'Ask', actions.ask)
-    if (actions.summarise) tool('list', 'Summarise', actions.summarise)
-    tool('volume-2', 'Speak', actions.speak)
-    if (actions.translate) tool('languages', 'Translate', actions.translate)
-    if (actions.card) tool('image', 'Quote card', actions.card)
-    if (actions.openInNote) tool('file-text', 'In note', actions.openInNote)
-    if (actions.remove) tool('trash-2', 'Remove', actions.remove)
+    const fns = actions as unknown as Partial<Record<ActionId, (e: MouseEvent) => void>>
+    const available = ACTIONS.filter(a => typeof fns[a.id] === 'function').map(a => a.id)
+    const { main, more } = splitActions(available, opts.simple ?? { on: false, four: [] })
+    for (const id of main) { const a = actionById(id)!; tool(a.icon, a.label, e => fns[id]!(e), id) }
+    if (more.length) tool('more-horizontal', 'More', e => {
+      const menu = new Menu()
+      for (const id of more) {
+        const a = actionById(id)!
+        const badge = opts.decorate?.(id, null)
+        menu.addItem(i => i.setTitle(badge ? `${a.label} · ${badge}` : a.label).setIcon(a.icon).onClick(ev => fns[id]!(ev as MouseEvent)))
+      }
+      if (opts.chooseFour) { menu.addSeparator(); menu.addItem(i => i.setTitle('Choose the four…').setIcon('sliders-horizontal').onClick(() => { this.hide(); opts.chooseFour!() })) }
+      menu.showAtMouseEvent(e)
+    })
     p.show()
     // position above the selection, flip below if no room; clamp horizontally
     const r = this.root.getBoundingClientRect()

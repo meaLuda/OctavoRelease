@@ -1,3 +1,7 @@
+import { statusOnProgress } from '../library/readingStatus'
+import type { ToolHost } from '../reader/toolsUi'
+import type { StudyContext } from '../reader/StudyView'
+import { chapterGroups } from '../reader/hlGroups'
 import { FileView, Menu, Notice, Platform, TFile, WorkspaceLeaf, moment, setIcon } from 'obsidian'
 import { besideLeaf, canPopout } from '../platform'
 import { makeBook, type View, type Book, type TocItem, type RelocateDetail, type Renderer } from '@octavo/foliate/view.js'
@@ -25,6 +29,7 @@ import { Speaker, CloudSpeaker } from '../reader/speech'
 import { FocusMode } from '../reader/focus'
 import { TextPromptModal, TagPromptModal } from '../reader/modals'
 import { filterByTags } from '../reader/tags'
+import { naturalVoice } from '../cloud/pro'
 import { maybeCloudPrompt } from '../reader/cloudPrompt'
 import { showCopyMenu, type CopySource } from '../reader/copy'
 import { readerMargins, safeAreaInsets } from '../reader/safeArea'
@@ -106,8 +111,9 @@ export class EpubView extends FileView {
       prev: () => { void this.foliate?.goLeft() },
       next: () => { void this.foliate?.goRight() },
       footerTap: () => this.cycleFooter(),
+      simple: { on: () => this.plugin.settings.simple.on, toggle: () => void this.plugin.setSimple(!this.plugin.settings.simple.on) },
     }, () => this.plugin.settings.autoHideMs, visible => this.setImmersive(!visible))
-    this.popover = new SelectionPopover(this.root)
+    this.popover = new SelectionPopover(this.root, () => this.plugin.popoverOptions())
     this.panel = new SidePanel(this.root, (tab, body) => this.renderPanel(tab, body))
     this.ruler = new Ruler(this.root)
     this.ruler.setSource(() => this.textLines())
@@ -364,7 +370,7 @@ export class EpubView extends FileView {
     if (!this.foliate?.renderer) return
     const s = forBook(this.plugin.settings, this.bookId)
     const look = resolveLook(s, this.containerEl.doc.body.hasClass('theme-dark'))
-    const obsidianFont = getComputedStyle(document.body).getPropertyValue('--font-text').trim()
+    const obsidianFont = getComputedStyle(this.containerEl.doc.body).getPropertyValue('--font-text').trim()
     const r = this.foliate.renderer
     // Every changed layout attribute makes foliate re-lay out the book, so only touch the ones that differ:
     // a theme or font change must not reflow it eight more times (the page visibly jumped).
@@ -553,6 +559,8 @@ export class EpubView extends FileView {
     if (s.footer === 'time') text = `${formatDuration(chapterSecs)} left in chapter · ${formatDuration(bookSecs)} left in book`
     else if (s.footer === 'book') text = `${loc.pageItem?.label ? `Page ${loc.pageItem.label} · ` : loc.location ? `Location ${loc.location.current + 1} of ${loc.location.total} · ` : ''}${pct}%`
     else text = `${s.flow === 'scrolled' ? '' : left === 0 ? 'Last page in chapter · ' : `${left} page${left === 1 ? '' : 's'} left in chapter · `}${pct}%`
+    // Simple mode keeps the footer to the percentage (design v7, screen 7)
+    if (s.simple.on) text = `${pct}%`
     this.chrome.footerText.setText(text)
     this.chrome.footerText.setAttribute('title', chapter ?? '')
     this.chrome.title.setText(chapter ? `${this.title} — ${chapter}` : this.title)
@@ -573,11 +581,12 @@ export class EpubView extends FileView {
     const props = this.plugin.library.getProps(this.note)
     if (!force && props.position === this.loc.cfi) return
     const patch: Record<string, unknown> = { position: this.loc.cfi, progress: fraction, 'last-read': moment().format('YYYY-MM-DDTHH:mm'), ...(props.started ? {} : { started: moment().format('YYYY-MM-DD') }) }
-    if (fraction >= 0.995 && props.status !== 'finished') {
-      patch.status = 'finished'
+    const next = statusOnProgress(props.status, fraction >= 0.995)
+    if (next) patch.status = next
+    if (next === 'finished') {
       patch.finished = moment().format('YYYY-MM-DD')
       new Notice(`Finished “${this.title}” 🎉`)
-    } else if (props.status === 'want') patch.status = 'reading'
+    }
     await this.plugin.library.setProps(this.note, patch)
     this.plugin.settings.pace = this.plugin.pace.toJSON()
     void this.plugin.saveSettings()
@@ -648,10 +657,52 @@ export class EpubView extends FileView {
     }
   }
 
+  /** Chapter study: this chapter's title, text and highlights (null before the note exists). */
+  studyContext(): StudyContext | null {
+    if (!this.file || !this.note) return null
+    const index = this.loc?.index ?? 0
+    const spine = (cfi?: string) => { const m = /^epubcfi\(\/6\/(\d+)/.exec(cfi ?? ''); return m ? Number(m[1]) / 2 - 1 : -1 }
+    const book = this.file, note = this.note
+    return {
+      book, note, title: this.title,
+      chapter: this.loc?.tocItem?.label?.trim() || `${this.title}, section ${index + 1}`,
+      text: async () => (await this.chapterForAi())?.text ?? '',
+      highlights: () => [...this.highlights.values()].filter(h => spine(h.anchor.cfi) === index)
+        .sort((a, b) => { try { return CFI.compare(a.anchor.cfi!, b.anchor.cfi!) } catch { return 0 } })
+        .map(h => ({ text: h.anchor.quote.exact, link: this.plugin.library.linkFor(book, note, h) })),
+    }
+  }
+
+  /** What the reading tools need: the book, its note and title (null before the note exists). */
+  private toolHost(): ToolHost | null { return this.file && this.note ? { book: this.file, note: this.note, title: this.title } : null }
+
+  /** The highlight a fresh selection lies inside (a word selected in a highlight, for Blank word), if any. */
+  private highlightContaining(sel: { range: Range; index: number }): ParsedHighlight | null {
+    let cfi: string
+    try { cfi = this.foliate!.getCFI(sel.index, sel.range) } catch { return null }
+    const inside = (h: ParsedHighlight) => {
+      if (!h.anchor.cfi) return false
+      try { return CFI.compare(CFI.collapse(h.anchor.cfi), CFI.collapse(cfi)) <= 0 && CFI.compare(CFI.collapse(cfi, true), CFI.collapse(h.anchor.cfi, true)) <= 0 } catch { return false }
+    }
+    return [...this.highlights.values()].find(inside) ?? null
+  }
+
   private showSelectionPopover(range: Range, index: number) {
     const rect = rangeRectInHost(range)
     const sel = { range, index }
+    const host = this.toolHost()
+    const inside = host ? this.highlightContaining(sel) : null
+    const word = range.toString().trim()
+    const tools = inside && host ? {
+      // a word selected inside a highlight: the highlight's reading tools, Blank word on that word (design v7, screen 3)
+      think: () => { this.popover.hide(); this.plugin.openThink(host, inside) },
+      blank: () => { this.popover.hide(); this.plugin.openBlankWord(host, inside, { word, index: inside.anchor.quote.exact.indexOf(word) }) },
+      permanent: () => { this.popover.hide(); this.plugin.openPermanentNote(host, inside) },
+    } : {
+      think: () => void this.createHighlight(sel, this.plugin.settings.defaultColor, 'highlight').then(h => { const ht = this.toolHost(); if (h && ht) this.plugin.openThink(ht, h) }),
+    }
     this.popover.show(rect, {
+      ...tools,
       color: c => void this.createHighlight(sel, c, 'highlight'),
       underline: () => void this.createHighlight(sel, this.plugin.settings.defaultColor, 'underline'),
       note: () => void this.createHighlight(sel, this.plugin.settings.defaultColor, 'highlight', true),
@@ -782,8 +833,8 @@ export class EpubView extends FileView {
     return makeQuote(idx.text, start, Math.max(start, end))
   }
 
-  private async createHighlight(sel: { range: Range; index: number }, color: HighlightColor, style: 'highlight' | 'underline', withNote = false, withTags = false) {
-    if (!this.file || !this.note) return
+  private async createHighlight(sel: { range: Range; index: number }, color: HighlightColor, style: 'highlight' | 'underline', withNote = false, withTags = false): Promise<Highlight | null> {
+    if (!this.file || !this.note) return null
     const cfi: string = this.foliate!.getCFI(sel.index, sel.range)
     const existing = [...this.highlights.values()].find(h => h.anchor.cfi === cfi)
     const h: Highlight = existing
@@ -791,12 +842,12 @@ export class EpubView extends FileView {
       : { id: newHighlightId(), color, style, created: new Date().toISOString(), label: this.labelFor(), anchor: { cfi, quote: this.quoteFor(sel.range) } }
     if (withNote) {
       const note = await new TextPromptModal(this.app, 'Note', h.note ?? '', 'Add a note to this highlight').result()
-      if (note === null) return
+      if (note === null) return null
       h.note = note || undefined
     }
     if (withTags) {
       const tags = await new TagPromptModal(this.app, h.tags ?? []).result()
-      if (tags === null) return
+      if (tags === null) return null
       h.tags = tags.length ? tags : undefined
     }
     sel.range.startContainer.ownerDocument?.getSelection()?.removeAllRanges()
@@ -807,6 +858,7 @@ export class EpubView extends FileView {
     await this.plugin.library.saveHighlight(this.file, this.note, h)
     if (!existing) this.session.highlights++
     if (this.plugin.settings.autoPaste) await this.plugin.autoPaste(h, this.file, this.note)
+    return h
   }
 
   private labelFor(): string | undefined {
@@ -844,6 +896,11 @@ export class EpubView extends FileView {
       card: () => { this.popover.hide(); this.plugin.quoteCard(h.anchor.quote.exact, this.title, this.note) },
       remove: () => void this.removeHighlight(h),
       openInNote: () => void this.openInNote(h),
+      ...(this.toolHost() ? {
+        think: () => { this.popover.hide(); this.plugin.openThink(this.toolHost()!, h) },
+        blank: () => { this.popover.hide(); this.plugin.openBlankWord(this.toolHost()!, h) },
+        permanent: () => { this.popover.hide(); this.plugin.openPermanentNote(this.toolHost()!, h) },
+      } : {}),
     }, { color: h.color, underline: h.style === 'underline' })
   }
 
@@ -880,6 +937,7 @@ export class EpubView extends FileView {
   private async removeHighlight(h: ParsedHighlight) {
     if (!this.note) return
     this.popover.hide()
+    if (!(await this.plugin.confirmRemoveHighlight(this.note, h.id))) return
     this.highlights.delete(h.id)
     if (h.anchor.cfi) await this.foliate!.deleteAnnotation({ value: h.anchor.cfi })
     await this.plugin.library.deleteHighlight(this.note, h.id)
@@ -976,8 +1034,11 @@ export class EpubView extends FileView {
     }
     await this.foliate!.initTTS('word', undefined, highlight)
     const t = this.plugin.settings.tts
-    this.speaker = t.engine === 'cloud' && this.plugin.cloud.signedIn
-      ? new CloudSpeaker(this.foliate, (text, sig) => this.plugin.cloud.tts(text, t.cloudVoice, sig), t.rate, () => this.chrome.setSpeaking(false), e => new Notice(`Read-aloud: ${e.message}`))
+    // natural voices: the plan, or a free try (one per chapter, counted by the server); declined → system voice
+    const natural = t.engine === 'cloud' && await this.plugin.cloud.requirePro('tts')
+    if (t.engine === 'cloud' && !natural) new Notice('Reading with your system voice.')
+    this.speaker = natural
+      ? new CloudSpeaker(this.foliate, naturalVoice((...a) => this.plugin.cloud.tts(...a), t.cloudVoice, () => `${this.bookId}#${this.loc?.index ?? 0}`), t.rate, () => this.chrome.setSpeaking(false), e => new Notice(`Read-aloud: ${e.message}`))
       : new Speaker(this.foliate, t, () => this.chrome.setSpeaking(false))
     this.speaker.highlight = highlight
     this.chrome.setSpeaking(true)
@@ -1003,7 +1064,7 @@ export class EpubView extends FileView {
     this.autoScroll = window.requestAnimationFrame(step)
     new Notice('Auto-scroll on. Press escape to stop.')
   }
-  private stopAutoScroll() { if (this.autoScroll) cancelAnimationFrame(this.autoScroll); this.autoScroll = 0 }
+  private stopAutoScroll() { if (this.autoScroll) window.cancelAnimationFrame(this.autoScroll); this.autoScroll = 0 }
 
   // ───────────────────────── menus & panels ─────────────────────────
 
@@ -1013,7 +1074,9 @@ export class EpubView extends FileView {
     if (canPopout()) m.addItem(i => i.setTitle('Read in new window').setIcon('picture-in-picture-2').onClick(() => this.file && void this.plugin.openInOctavo(this.file, this.app.workspace.openPopoutLeaf({ size: { width: 900, height: 1000 } }))))
     m.addItem(i => i.setTitle('Open book note').setIcon('file-text').onClick(() => this.note && besideLeaf(this.app).openFile(this.note)))
     m.addItem(i => i.setTitle('Flip through pages').setIcon('book-open').onClick(() => this.openPeek()))
-    m.addItem(i => i.setTitle('Story so far').setIcon('history').onClick(() => void this.plugin.recap(this)))
+    m.addItem(i => i.setTitle(this.plugin.proMenuTitle('Story so far', 'ai')).setIcon('history').onClick(() => void this.plugin.recap(this)))
+    if (!this.plugin.settings.simple.on) m.addItem(i => i.setTitle('Study this chapter').setIcon('list-checks').onClick(() => void this.plugin.openStudy(this)))
+    m.addItem(i => i.setTitle('Simple mode').setIcon('leaf').setChecked(this.plugin.settings.simple.on).onClick(() => void this.plugin.setSimple(!this.plugin.settings.simple.on)))
     m.addItem(i => i.setTitle('Export highlights to note').setIcon('file-output').onClick(() => this.file && void this.plugin.exportHighlights(this.file)))
     m.addItem(i => i.setTitle(this.autoScroll ? 'Stop auto-scroll' : 'Auto-scroll').setIcon('arrow-down-wide-narrow').onClick(() => this.toggleAutoScroll()))
     m.addItem(i => i.setTitle('Go to percentage…').setIcon('percent').onClick(async () => {
@@ -1085,8 +1148,16 @@ export class EpubView extends FileView {
       const items = filterByTags([...this.highlights.values()], this.tagFilter).sort((a, b) => (a.anchor.cfi && b.anchor.cfi ? CFI.compare(a.anchor.cfi, b.anchor.cfi) : 0))
         .filter(h => (!colorFilter || h.color === colorFilter) && (!onlyNotes || h.note) && (!term || h.anchor.quote.exact.toLowerCase().includes(term) || h.note?.toLowerCase().includes(term) || h.tags?.some(t => t.toLowerCase().includes(term.replace(/^#/, '')))))
       if (!items.length) el('div', 'octavo-empty', list, this.highlights.size ? 'No matches' : 'Select text to highlight. Highlights are saved to the book note.')
-      for (const h of items) {
-        const card = el('div', `octavo-hl-card octavo-hl-${h.color}`, list)
+      for (const g of chapterGroups(items)) {
+        // grouped by chapter (design v7, screen 7); a header folds its group
+        const head = el('button', 'octavo-hl-group is-open', list)
+        setIcon(el('span', 'octavo-hl-group-chev', head), 'chevron-right')
+        el('span', '', head, g.chapter)
+        el('span', 'octavo-hl-group-n', head, `· ${g.items.length} highlight${g.items.length === 1 ? '' : 's'}`)
+        const box = el('div', 'octavo-hl-groupbox', list)
+        head.onclick = () => { const open = !head.hasClass('is-open'); head.toggleClass('is-open', open); box.toggle(open) }
+      for (const h of g.items) {
+        const card = el('div', `octavo-hl-card octavo-hl-${h.color}`, box)
         if (h.label) el('div', 'octavo-hl-label', card, h.label)
         const quote = el('div', 'octavo-hl-quote', card, h.anchor.quote.exact)
         quote.toggleClass('is-collapsed', h.anchor.quote.exact.length > 280)
@@ -1094,6 +1165,7 @@ export class EpubView extends FileView {
         cardTags(card, h.tags)
         if (!h.anchor.cfi) el('div', 'octavo-hl-label', card, 'Not located yet — opens when its chapter loads')
         card.onclick = () => { if (h.anchor.cfi) { const from = this.loc?.cfi; void this.foliate!.goTo(h.anchor.cfi).then(() => this.flash(h.anchor.cfi!)); if (from) this.offerBack(from) } }
+      }
       }
     }
     q.oninput = draw

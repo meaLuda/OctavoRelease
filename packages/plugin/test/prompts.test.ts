@@ -26,11 +26,12 @@ describe('cloud prompts', () => {
     expect(seen).toHaveLength(MAX_SEEN)
     expect(seen.at(-1)).toBe(`big:b${MAX_SEEN + 19}`)
   })
-  it('offers the direct action to Cloud users', () => {
-    expect(promptCopy('big', false).text).toBe('Over Obsidian Sync\'s 5 MB limit? Keep it in Octavo Cloud.')
-    expect(promptCopy('big', true).action).toBe('Move to Octavo Cloud')
-    expect(promptCopy('scan', false).text).toBe('Make this scan searchable with OCR (Cloud).')
-    expect(promptCopy('scan', true, true).action).toBe('Run OCR')
-    expect(promptCopy('voice', false).text).toBe('Natural voices with Octavo Cloud.')
+  it('offers the action itself to everyone (free tries), with the Pro badge when the plan does not include it', () => {
+    expect(promptCopy('big', false)).toEqual({ text: 'Over Obsidian Sync\'s 5 MB limit? Keep this book in your Cloud library.', action: 'Move to Octavo Cloud', pro: true })
+    expect(promptCopy('big', true)).toEqual({ text: 'Over Obsidian Sync\'s 5 MB limit? Keep this book in your Cloud library.', action: 'Move to Octavo Cloud', pro: false })
+    expect(promptCopy('scan', false)).toEqual({ text: 'This looks like a scan. Make it searchable with OCR.', action: 'Make searchable (OCR)', pro: true })
+    expect(promptCopy('scan', true, true).action).toBe('Make searchable (OCR)')
+    expect(promptCopy('voice', false)).toEqual({ text: 'Natural voices read the book more clearly than system voices.', action: 'Use natural voices', pro: true })
+    expect(promptCopy('voice', true)).toEqual({ text: 'Natural voices are included in your plan.', action: 'Use natural voices', pro: false })
   })
 })

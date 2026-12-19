@@ -8,7 +8,7 @@ Octavo is a calm, full-featured book reader for Obsidian on desktop, iPhone, iPa
 
 ### Your library, built on your notes
 
-Covers, Continue Reading, shelves and collections. Each book is a Markdown note, so it works with Bases and search.
+Covers, Continue Reading, shelves and collections. Your book folders become shelves; pin books, keep an Up next list in your own order, rate what you finish, and pick Grid, Compact or List. Each book is a Markdown note, so it works with Bases and search, and the note finds its book again after you rename or move it.
 
 ![The Octavo library with book covers, progress and Continue Reading](https://raw.githubusercontent.com/meaLuda/OctavoRelease/main/assets/octavo-library.webp)
 
@@ -17,6 +17,10 @@ Covers, Continue Reading, shelves and collections. Each book is a Markdown note,
 Select text, pick a colour, add a note. It lands in the book's note as Markdown, with a link back to the exact passage. Define, translate, read aloud or make a quote card from the same menu.
 
 ![Selecting a passage in Pride and Prejudice next to the book's note with saved highlights](https://raw.githubusercontent.com/meaLuda/OctavoRelease/main/assets/octavo-highlights.webp)
+
+### Think about what you read
+
+**Think with** puts a highlight through one of seven thinking methods (Inversion, First principles, Adler's four questions and more): add the questions to your note, or let your own AI ask them one at a time. **Blank word** turns a highlight into a fill-in-the-blank card for the Spaced Repetition plugin, **Permanent note** saves the idea in your own words as its own note, and **Chapter study** gives you questions to read for and compares what you remember with your highlights. **Simple mode** keeps just the four actions you choose.
 
 ### Made for long reading
 
@@ -81,16 +85,16 @@ Want new builds before everyone else? Install the **BRAT** plugin, choose "Add b
 If something looks wrong on your phone, run **"Octavo Reader: Copy mobile diagnostics"** and paste the report
 into an issue.
 
-## Octavo Cloud (optional)
+## Octavo Pro (optional)
 
-The reader is free and works fully offline. **Octavo Cloud** is an optional paid subscription for hosted services that cost money to run:
+The reader is free and works fully offline. **Octavo Pro** is an optional paid plan for hosted services that cost money to run, and you can try each of them 4 times free:
 
 - a cloud library that keeps books outside your vault
 - Send-to-Octavo email inbox
 - OCR for scanned PDFs
 - natural neural voices
 - KOReader progress sync
-- hosted AI, on the Cloud + AI plan (coming soon)
+- hosted AI, on the Pro + AI plan (coming soon)
 
 **[See plans and prices](https://octavo.devformat.tools/#pricing)**. No free feature will ever be moved behind the paywall.
 
@@ -98,20 +102,23 @@ The reader is free and works fully offline. **Octavo Cloud** is an optional paid
 
 ![Octavo Cloud, LightningPDF and munyala.pro](https://raw.githubusercontent.com/meaLuda/OctavoRelease/main/assets/more-from-the-developer.webp)
 
-[Octavo Cloud](https://octavo.devformat.tools/#pricing) · [LightningPDF](https://lightningpdf.dev), an HTML to PDF API · [munyala.pro](https://munyala.pro): I build backends, data platforms and AI.
+[Octavo Pro](https://octavo.devformat.tools/#pricing) · [LightningPDF](https://lightningpdf.dev), an HTML to PDF API · [munyala.pro](https://munyala.pro): I build backends, data platforms and AI.
+
+[StickyPeels](https://munyala.pro/stickypeels), a free Mac app: sticky notes on your desktop that grow into pages.
 
 ## Disclosures
 
-- **Payments.** Octavo Cloud features require a paid subscription. All reader features are free.
-- **Account.** Octavo Cloud features need an Octavo account (email sign-in code, no password). The reader needs no account.
+- **Optional payments.** Octavo Pro features run on Octavo's servers: Octavo AI (no key needed), natural voices, OCR, the Cloud library, the Send to Octavo inbox and KOReader sync. They need a paid plan (Octavo Pro, or Pro + AI for Octavo AI). All reader features, and AI with your own key or Ollama, are free. We will never move a free feature behind a paywall.
+- **Free tries.** Each Pro feature can be tried 4 times free. Tries are counted on the server against a keyed hash of your email address (not the address itself), so reinstalling Octavo, using another device or making a new account with the same address doesn't reset them. See the privacy policy below.
+- **Account.** Octavo Pro features and their free tries need an Octavo account (email sign-in code, no password). The reader needs no account.
 - **Network use.** Octavo makes network requests only when you use these features:
-  - **Octavo Cloud** (`octavo.devformat.tools`): signing in, checking your plan, uploading and downloading cloud-library books, OCR and natural-voice jobs, and checkout.
+  - **Octavo** (`octavo.devformat.tools`): signing in, checking your plan and free tries, uploading and downloading Cloud library books, OCR and natural-voice jobs, Octavo AI, and checkout. With no AI provider set, an AI action first checks whether Pro + AI is on sale.
   - **AI providers you configure yourself**: Anthropic, OpenAI or a local Ollama server, with your own key.
   - **Wiktionary** (`en.wiktionary.org`): when you use Define with no AI set up, only the word you selected is looked up.
 
   Nothing is sent in the background.
 - **No telemetry.** Octavo collects no usage data.
-- **One static ad, in Octavo's settings only.** The bottom of Octavo's settings tab shows three links with QR codes: Octavo Cloud, LightningPDF (the developer's PDF API) and the developer's site. They are bundled in the plugin: nothing is loaded from the internet, clicks are not tracked, and no ads appear anywhere else.
+- **One static ad, in Octavo's settings only.** The bottom of Octavo's settings tab shows these links with QR codes: Octavo Pro, LightningPDF (the developer's PDF API), StickyPeels (the developer's sticky notes app, shown only on Macs) and the developer's site. They are bundled in the plugin: nothing is loaded from the internet, clicks are not tracked, and no ads appear anywhere else.
 - **Local storage.** Covers, tables of contents and book caches are kept in Obsidian's per-device browser storage (IndexedDB) and are never synced. Your highlights, notes and progress are plain files in your vault.
 - **Files outside the vault.** Octavo does not read or write files outside your vault.
 - **Why it lists vault files.** The library finds your books by listing the vault's EPUB and PDF files, and links highlights to notes. File contents are only read for books you open.
