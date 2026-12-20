@@ -1,4 +1,6 @@
-Octavo Reader 1.2.1
+Octavo Reader 1.2.2
+
+This release includes the fixes from 1.2.1.
 
 Fixes
 - Think with method rows, the Rate stars, the settings tabs, the chapter headings in the Highlights panel and "Back to where you were" look as designed again. Obsidian's own button style was turning them grey and centring them.
@@ -9,4 +11,4 @@ Fixes
 - The check for Obsidian's newer confirmation dialog is written the way the community directory's review reads it. Nothing changes for you.
 
 Settings
-- More from the developer: StickyPeels, the developer's free sticky notes app for Mac, now comes first on Macs.
+- More from the developer: StickyPeels, the developer's free sticky notes app for Mac, now comes first on Macs. Its link and QR code are tagged as coming from Octavo.

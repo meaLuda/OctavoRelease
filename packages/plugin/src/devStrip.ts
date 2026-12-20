@@ -9,8 +9,8 @@ import { QR } from './devStripQr'
 interface Ticket { cls: string; href: string; label?: string; bolt?: boolean; macOnly?: boolean; title: (el: HTMLElement) => void; sub: string; url: string; qr: keyof typeof QR }
 
 const TICKETS: Ticket[] = [
-  // StickyPeels first: the developer's priority. Its link carries the utm_source the developer counts visits by.
-  { cls: 'sticky', href: 'https://munyala.pro/stickypeels?utm_source=macnative.io', label: 'StickyPeels', macOnly: true, qr: 'stickypeels',
+  // StickyPeels first: the developer's priority. utm_source=octavo tells the developer's analytics the visit came from Octavo.
+  { cls: 'sticky', href: 'https://munyala.pro/stickypeels?utm_source=octavo', label: 'StickyPeels', macOnly: true, qr: 'stickypeels',
     title: el => { el.setText('Sticky notes that grow into pages') },
     sub: 'Quick Capture, reminders and pads on your Mac desktop. Free.', url: 'munyala.pro/stickypeels' },
   { cls: 'cloud', href: 'https://octavo.devformat.tools/#pricing', label: 'Octavo Pro', qr: 'cloud',

@@ -7,10 +7,10 @@ describe('developer strip tickets', () => {
     const t = devTickets(false)
     expect(t.map(x => [x.no, x.cls])).toEqual([['No. 01', 'cloud'], ['No. 02', 'lpdf'], ['No. 03', 'btw']])
   })
-  it('macOS desktop: StickyPeels comes first (No. 01), with the developer’s tagged link; munyala.pro stays last', () => {
+  it('macOS desktop: StickyPeels comes first (No. 01), tagged as coming from Octavo; munyala.pro stays last', () => {
     const t = devTickets(true)
     expect(t.map(x => [x.no, x.cls])).toEqual([['No. 01', 'sticky'], ['No. 02', 'cloud'], ['No. 03', 'lpdf'], ['No. 04', 'btw']])
-    expect(t[0]).toMatchObject({ href: 'https://munyala.pro/stickypeels?utm_source=macnative.io', url: 'munyala.pro/stickypeels', label: 'StickyPeels' })
+    expect(t[0]).toMatchObject({ href: 'https://munyala.pro/stickypeels?utm_source=octavo', url: 'munyala.pro/stickypeels', label: 'StickyPeels' })
     // plans renamed: the Octavo ticket is Octavo Pro, and says the Pro features can be tried
     expect(t[1]).toMatchObject({ label: 'Octavo Pro', sub: 'Cloud library, OCR, natural voices. 4 free tries each.' })
   })

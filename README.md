@@ -100,9 +100,9 @@ The reader is free and works fully offline. **Octavo Pro** is an optional paid p
 
 ## More from the developer
 
-**[StickyPeels](https://munyala.pro/stickypeels?utm_source=macnative.io)**, a free Mac app: sticky notes on your desktop that grow into pages, with Quick Capture, reminders and pads.
+**[StickyPeels](https://munyala.pro/stickypeels?utm_source=octavo)**, a free Mac app: sticky notes on your desktop that grow into pages, with Quick Capture, reminders and pads.
 
-![StickyPeels, Octavo Pro, LightningPDF and munyala.pro](https://raw.githubusercontent.com/meaLuda/OctavoRelease/main/assets/developer-tickets.webp)
+![StickyPeels, Octavo Pro, LightningPDF and munyala.pro](https://raw.githubusercontent.com/meaLuda/OctavoRelease/main/assets/developer-tickets-2.webp)
 
 [Octavo Pro](https://octavo.devformat.tools/#pricing) · [LightningPDF](https://lightningpdf.dev), an HTML to PDF API · [munyala.pro](https://munyala.pro): I build backends, data platforms and AI.
 
