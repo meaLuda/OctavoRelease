@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { METHODS, methodById, thinkBlock, thinkTitle } from '../src/reader/think'
+import { METHODS, methodById, removeHighlightWarning, thinkBlock, thinkTitle } from '../src/reader/think'
 
 describe('Think with: the seven methods (design v7, screen 2)', () => {
   it('in the design order, with its names, hints and links (untools.co; Adler links to Wikipedia)', () => {
@@ -37,5 +37,16 @@ describe('Think with: the seven methods (design v7, screen 2)', () => {
 
   it('an unknown method id gives nothing (a saved setting from a newer version)', () => {
     expect(methodById('nope')).toBeUndefined()
+  })
+})
+
+describe('asking before a highlight with Think with answers or a permanent note goes', () => {
+  it('says what goes with it, in a sentence that reads', () => {
+    expect(removeHighlightWarning({ answered: true, permanent: false })).toBe('Your Think with answers will be removed from the book note too.')
+    expect(removeHighlightWarning({ answered: false, permanent: true })).toBe('The link to its permanent note will be removed from the book note too. The permanent note itself stays.')
+    expect(removeHighlightWarning({ answered: true, permanent: true })).toBe('Your Think with answers and the link to its permanent note will be removed from the book note too. The permanent note itself stays.')
+  })
+  it('nothing to lose, no question', () => {
+    expect(removeHighlightWarning({ answered: false, permanent: false })).toBeNull()
   })
 })

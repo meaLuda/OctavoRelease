@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BYO_PROMPTS, cardLine, cardsFileHeader, cardsPath, hostedFooter, hostedRequest, newCardLines, parseCards, parseQuestions, parseThink } from '../src/ai/hosted'
+import { BYO_PROMPTS, cardLine, cardsFileHeader, cardsPath, hostedFooter, hostedRequest, newCardLines, parseCards, parseQuestions, parseThink, thinkTurnOwn } from '../src/ai/hosted'
 import { usageLine, usageMeters } from '../src/cloud/account'
 
 const body = (r: { body: string }) => JSON.parse(r.body)
@@ -73,14 +73,43 @@ describe('Think with (Ask me) and chapter questions', () => {
     expect(t).toMatch(/one open question/i)
     expect(t).toMatch(/never answer your own question/i)
     expect(t).toContain('You asked: Q1\nThe reader answered: A1')
+    // granite4.2 answered "The reader correctly notes…" and "Their answer…": the reply speaks to the reader
+    expect(t).toMatch(/speaking to them as you/i)
+    expect(t).not.toMatch(/what their (last )?answer gets right/i)
     expect(BYO_PROMPTS.questions({ text: 'T', title: 'Ch' })).toMatch(/3 to 8 questions.*under 25 words.*Never mention or hint at anything that happens after this chapter/s)
   })
 
   it('parses a think reply (JSON or plain text) and a questions list (JSON or lines)', () => {
     expect(parseThink('```json\n{"reply":"Good point. What else?","done":false}\n```')).toEqual({ reply: 'Good point. What else?', done: false })
     expect(parseThink('Just a question?')).toEqual({ reply: 'Just a question?', done: false })
+    // a local model's JSON with unescaped quotes inside the reply (granite4.2): the reply is still taken, not the raw JSON
+    expect(parseThink('{"reply":"That is right: it depends on a "good fortune," as the line says. What else?", "done":false}'))
+      .toEqual({ reply: 'That is right: it depends on a "good fortune," as the line says. What else?', done: false })
+    expect(parseThink('{"reply":"We have covered it: "truth" here is gossip.","done":true}')).toEqual({ reply: 'We have covered it: "truth" here is gossip.', done: true })
+    // granite4.2 sometimes leaves out the comma between the two fields
+    expect(parseThink('{"reply":"You are right. Who might be saying this?" "done":false}')).toEqual({ reply: 'You are right. Who might be saying this?', done: false })
+    // gemma4 sometimes stops after opening the JSON (its tokens spent on blank space): no reply, not the raw JSON
+    expect(parseThink('{"reply":"' + ' '.repeat(40) + '\n\n')).toEqual({ reply: '', done: false })
+    expect(parseThink('```json\n{"reply":"')).toEqual({ reply: '', done: false })
     expect(parseQuestions('{"questions":["Why A?","Why B?"]}')).toEqual(['Why A?', 'Why B?'])
     expect(parseQuestions('1. Why A?\n2. Why B?\n- Why A?')).toEqual(['Why A?', 'Why B?'])
     expect(parseQuestions(`["${'word '.repeat(30)}?","Short?"]`)).toEqual(['Short?'])
+  })
+})
+
+describe('Think with on your own AI: a turn that comes back empty', () => {
+  it('is asked once more, and the second answer is used', async () => {
+    const answers = ['{"reply":"', '{"reply":"What would make this fail?","done":false}']
+    let calls = 0
+    expect(await thinkTurnOwn(async () => answers[calls++]!)).toEqual({ reply: 'What would make this fail?', done: false })
+    expect(calls).toBe(2)
+  })
+  it('a good first answer is not asked again', async () => {
+    let calls = 0
+    expect(await thinkTurnOwn(async () => { calls++; return '{"reply":"Why?","done":false}' })).toEqual({ reply: 'Why?', done: false })
+    expect(calls).toBe(1)
+  })
+  it('empty twice: says the AI gave no answer, never shows raw JSON', async () => {
+    await expect(thinkTurnOwn(async () => '{"reply":"')).rejects.toThrow(/gave no answer.*try again/i)
   })
 })

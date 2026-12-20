@@ -16,6 +16,7 @@ import { CalmNotes } from './reader/calmNotes'
 import { groupNoteByChapter } from './reader/noteGroups'
 import { appendCardParagraphs } from './reader/cards'
 import { askToConfirm, registerRatingType } from './compat'
+import { removeHighlightWarning } from './reader/think'
 import type { PopoverOptions } from './reader/ui'
 import { propText } from './library/dedupe'
 import { hoursMinutes } from './library/stats'
@@ -27,7 +28,7 @@ import { registerShelf, ensureLibraryBase } from './library/shelf'
 import { ImportModal } from './library/ImportModal'
 import { LibraryView, LIBRARY_VIEW } from './library/LibraryView'
 import { askAI } from './ai/ask'
-import { BYO_PROMPTS, cardsPath, hostedFooter, newCardLines, parseCards, parseQuestions, parseThink, type AiFeature, type AiInput, type Card, type ThinkInput } from './ai/hosted'
+import { BYO_PROMPTS, cardsPath, hostedFooter, newCardLines, parseCards, parseQuestions, thinkTurnOwn, type AiFeature, type AiInput, type Card, type ThinkInput } from './ai/hosted'
 import { CloudClient } from './cloud/CloudClient'
 import { besideLeaf } from './platform'
 import { collectDiagnostics } from './diagnostics'
@@ -913,7 +914,7 @@ export default class OctavoPlugin extends Plugin {
     if (source === 'octavo') {
       try { const r = await this.cloud.ai('think', input); return { reply: (r.reply ?? r.text ?? '').trim(), done: !!r.done } } catch (e) { await this.cloud.handleProError(e, 'ai'); throw e }
     }
-    return parseThink(await askAI(this.settings, BYO_PROMPTS.think(input)))
+    return thinkTurnOwn(() => askAI(this.settings, BYO_PROMPTS.think(input)))
   }
 
   /** Questions to read a chapter for, suggested by AI (Octavo AI or your own key). */
@@ -949,10 +950,9 @@ export default class OctavoPlugin extends Plugin {
   /** Before a highlight goes: its Think with answers or permanent-note link go with it, so Octavo asks first. */
   async confirmRemoveHighlight(note: TFile | null, id: string): Promise<boolean> {
     if (!note) return true
-    const a = attachmentsOf(await this.app.vault.cachedRead(note), id)
-    if (!a.answered && !a.permanent) return true
-    const what = [a.answered ? 'your Think with answers' : '', a.permanent ? 'the link to its permanent note' : ''].filter(Boolean).join(' and ')
-    return askToConfirm(this.app, 'Remove this highlight?', `Its ${what} will be removed from the book note too.${a.permanent ? ' The permanent note itself stays.' : ''}`, 'Remove')
+    const warning = removeHighlightWarning(attachmentsOf(await this.app.vault.cachedRead(note), id))
+    if (!warning) return true
+    return askToConfirm(this.app, 'Remove this highlight?', warning, 'Remove')
   }
 
   /** Chapter study for the reader's current chapter, in a side panel (the right sidebar; a drawer on phones). */

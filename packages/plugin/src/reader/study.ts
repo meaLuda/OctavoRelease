@@ -15,9 +15,17 @@ export interface StudyEntry {
 /** Sentence case for a title: words lowercased, acronyms (AI, OCR) and "I" kept. */
 const sentence = (s: string) => s.split(/\s+/).map(w => (/^[A-Z]{2,}$/.test(w) || w === 'I' ? w : w.toLowerCase())).join(' ')
 
+/** Asked when the title says nothing to ask about (a chapter named only by its number). */
+export const PLAIN_QUESTION = 'What happens in this chapter, and why does it matter?'
+
+/** A Roman numeral written in one case ("XIV", "xiv"); "Mix" is a word. */
+const roman = (s: string) => (s === s.toUpperCase() || s === s.toLowerCase()) && /^(?=[mdclxvi])m{0,4}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$/i.test(s)
+
 /** "Of the Principle which gives occasion to the Division of Labour" → "What principle gives occasion to the division of labour?" */
 export function titleQuestion(title: string): string {
   const t = title.replace(/^(chapter|part|book|section)\s+[\divxlcdm]+\s*[.:)]?\s*/i, '').replace(/^\d+\s*[.:)]\s*/, '').replace(/[.:]+$/, '').trim()
+  // a chapter named only by its number, as in most novels, says nothing to ask about
+  if (!t || /^\d+$/.test(t) || roman(t)) return PLAIN_QUESTION
   let m = /^of\s+(?:the\s+)?(\S+)\s+(?:which|that)\s+(.+)$/i.exec(t)
   if (m) return `What ${sentence(m[1])} ${sentence(m[2])}?`
   m = /^that\s+(.+?)\s+(is|are|was|were|has|have)\s+(.+)$/i.exec(t)

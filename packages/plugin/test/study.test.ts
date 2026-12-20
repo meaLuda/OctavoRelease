@@ -13,6 +13,14 @@ describe('Chapter study: a question from the chapter title, no AI needed (design
   it('keeps acronyms', () => {
     expect(titleQuestion('Chapter 7: AI and the Law')).toBe('What does this chapter say about AI and the law?')
   })
+  it('a chapter named only by its number (most novels) gets a plain question, not "about I?"', () => {
+    for (const t of ['I', 'XIV', 'xiv.', '12', '12.', 'Chapter 3', 'CHAPTER IV.', 'Chapter 3:', 'Part II', ''])
+      expect(titleQuestion(t), JSON.stringify(t)).toBe('What happens in this chapter, and why does it matter?')
+  })
+  it('a real word made of Roman-numeral letters is still a title', () => {
+    expect(titleQuestion('Mix')).toBe('What does this chapter say about mix?')
+    expect(titleQuestion('Civil Disobedience')).toBe('What does this chapter say about civil disobedience?')
+  })
 })
 
 describe('the Chapter study section of the book note', () => {

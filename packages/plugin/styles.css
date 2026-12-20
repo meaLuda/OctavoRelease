@@ -60,7 +60,7 @@
 .octavo-edge-left { left: 6px; } .octavo-edge-right { right: 6px; }
 .octavo-edge-left-hot .octavo-edge-left, .octavo-edge-right-hot .octavo-edge-right { opacity: .8; }
 
-.octavo-back-chip {
+button.octavo-back-chip {
   position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 6;
   display: flex; align-items: center; gap: 6px; border-radius: 999px;
   padding: 6px 14px; font-size: var(--font-ui-small);
@@ -649,7 +649,7 @@ body.is-phone:not(.octavo-immersive) .octavo-tts-bar { bottom: calc(var(--navbar
 @container (560px < width < 1100px) {
   .octavo-tix.is-four .octavo-tix-row { flex-wrap: wrap; row-gap: 14px; }
   .octavo-tix.is-four .octavo-tix-stub { flex: 1 1 34%; }
-  .octavo-tix.is-four .octavo-tix-sticky::before { content: none; }
+  .octavo-tix.is-four .octavo-tix-stub:nth-child(3)::before { content: none; }
 }
 @container (max-width: 560px) {
   .octavo-tix-row { flex-direction: column; }
@@ -845,7 +845,7 @@ body.is-phone:not(.octavo-immersive) .octavo-tts-bar { bottom: calc(var(--navbar
 .octavo-lib-bulkbar button:hover { background: rgba(127,127,127,.25); }
 .octavo-lib-bulkbar button:disabled { opacity: .45; }
 .octavo-rate { display: flex; gap: 6px; justify-content: center; margin: 8px 0 12px; }
-.octavo-rate-star { font-size: 30px; line-height: 1; padding: 4px 6px; background: transparent; box-shadow: none; border: 0; color: var(--text-faint); }
+button.octavo-rate-star { font-size: 30px; line-height: 1; padding: 4px 6px; background: transparent; box-shadow: none; border: 0; color: var(--text-faint); }
 .octavo-rate-star.is-on { color: #d9a21b; }
 .is-phone .octavo-lib-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: calc(-1 * var(--size-4-4)); margin-right: calc(-1 * var(--size-4-4)); padding: 0 var(--size-4-4); }
 .is-phone .octavo-lib-chips > * { flex: none; }
@@ -863,7 +863,7 @@ body.is-phone:not(.octavo-immersive) .octavo-tts-bar { bottom: calc(var(--navbar
 
 /* ── Settings tabs (design v7: Reading · Library · Highlights · AI · Pro) ─────────────────────────────── */
 .octavo-stabs { display: flex; gap: 2px; border-bottom: 1px solid var(--background-modifier-border); margin-bottom: var(--size-4-4); flex-wrap: wrap; }
-.octavo-stab { background: transparent; box-shadow: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; color: var(--text-muted); font-size: var(--font-ui-small); }
+button.octavo-stab { background: transparent; box-shadow: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; color: var(--text-muted); font-size: var(--font-ui-small); }
 .octavo-stab:hover { color: var(--text-normal); }
 .octavo-stab.is-active { color: var(--text-normal); border-bottom-color: var(--interactive-accent); font-weight: var(--font-semibold); }
 .octavo-radio { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; margin: 6px 0; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); cursor: pointer; }
@@ -882,10 +882,11 @@ body.is-phone:not(.octavo-immersive) .octavo-tts-bar { bottom: calc(var(--navbar
 /* ── Reading tools: Think with, Ask me, Blank word, Permanent note (design v7, screens 2, 3 and 6) ───────── */
 .octavo-think-head { display: flex; align-items: center; gap: 8px; font-weight: var(--font-semibold); font-size: var(--font-ui-medium); margin-bottom: 10px; }
 .octavo-think-icon, .octavo-think-btn-icon { display: inline-flex; --icon-size: 16px; color: var(--text-muted); }
+.octavo-think-btn-icon { margin-inline-start: 6px; }
 .octavo-think-seg { display: flex; margin-bottom: 10px; }
 .octavo-think-seg > button { flex: 1; }
 .octavo-think-list { display: flex; flex-direction: column; gap: 2px; }
-.octavo-lens { display: flex; gap: 10px; align-items: flex-start; text-align: left; width: 100%; height: auto; padding: 8px 10px; background: transparent; box-shadow: none; border: 0; border-radius: var(--radius-m); white-space: normal; }
+button.octavo-lens { display: flex; gap: 10px; align-items: flex-start; justify-content: flex-start; text-align: left; width: 100%; height: auto; padding: 8px 10px; background: transparent; box-shadow: none; border: 0; border-radius: var(--radius-m); white-space: normal; }
 .octavo-lens:hover { background: var(--background-modifier-hover); }
 .octavo-lens-r { flex: none; width: 14px; height: 14px; margin-top: 3px; border-radius: 50%; border: 2px solid var(--background-modifier-border-hover); }
 .octavo-lens.is-active .octavo-lens-r { border-color: var(--interactive-accent); background: radial-gradient(var(--interactive-accent) 40%, transparent 46%); }
@@ -962,7 +963,7 @@ body.octavo-clamp-long .callout[data-callout^="octavo-"]:not([data-callout="octa
 .octavo-card-tag { font-size: 11px; border-radius: 999px; padding: 1px 7px; background: var(--background-modifier-hover); color: var(--text-muted); margin-left: 6px; white-space: nowrap; font-weight: normal; }
 
 /* ── Highlights panel grouped by chapter ─────────────────────────────── */
-.octavo-hl-group { display: flex; width: 100%; align-items: center; gap: 8px; border: 0; box-shadow: none; background: transparent; padding: 8px 2px; height: auto; font-weight: var(--font-semibold); text-align: left; border-top: 1px solid var(--background-modifier-border); white-space: normal; }
+button.octavo-hl-group { display: flex; width: 100%; align-items: center; justify-content: flex-start; gap: 8px; border: 0; box-shadow: none; background: transparent; padding: 8px 2px; height: auto; font-weight: var(--font-semibold); text-align: left; border-top: 1px solid var(--background-modifier-border); white-space: normal; }
 .octavo-hl-group-chev { display: inline-flex; color: var(--text-faint); --icon-size: 14px; transition: transform .15s; }
 .octavo-hl-group.is-open .octavo-hl-group-chev { transform: rotate(90deg); }
 .octavo-hl-group-n { color: var(--text-faint); font-weight: normal; font-size: var(--font-ui-smaller); white-space: nowrap; }

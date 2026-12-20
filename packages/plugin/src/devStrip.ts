@@ -3,20 +3,21 @@ import { QR } from './devStripQr'
 
 /**
  * "More from the developer": paper tickets at the bottom of the settings tab, each a link with its own QR code.
- * Three everywhere, plus StickyPeels (a Mac app) on macOS desktop only.
+ * Three everywhere, plus StickyPeels (a Mac app) first on macOS desktop.
  * Everything is bundled (no network, no tracking), as Obsidian's developer policies require for in-plugin ads.
  */
 interface Ticket { cls: string; href: string; label?: string; bolt?: boolean; macOnly?: boolean; title: (el: HTMLElement) => void; sub: string; url: string; qr: keyof typeof QR }
 
 const TICKETS: Ticket[] = [
+  // StickyPeels first: the developer's priority. Its link carries the utm_source the developer counts visits by.
+  { cls: 'sticky', href: 'https://munyala.pro/stickypeels?utm_source=macnative.io', label: 'StickyPeels', macOnly: true, qr: 'stickypeels',
+    title: el => { el.setText('Sticky notes that grow into pages') },
+    sub: 'Quick Capture, reminders and pads on your Mac desktop. Free.', url: 'munyala.pro/stickypeels' },
   { cls: 'cloud', href: 'https://octavo.devformat.tools/#pricing', label: 'Octavo Pro', qr: 'cloud',
     title: el => { el.setText('Your library, on every device') }, sub: 'Cloud library, OCR, natural voices. 4 free tries each.', url: 'octavo.devformat.tools' },
   { cls: 'lpdf', href: 'https://lightningpdf.dev', label: 'LightningPDF', bolt: true, qr: 'lightningpdf',
     title: el => { el.createSpan({ cls: 'octavo-tix-hl', text: 'HTML to PDF' }); el.appendText(' in under 100 ms') },
     sub: 'A PDF API for developers. Free for 100 PDFs a month.', url: 'lightningpdf.dev' },
-  { cls: 'sticky', href: 'https://munyala.pro/stickypeels', label: 'StickyPeels', macOnly: true, qr: 'stickypeels',
-    title: el => { el.setText('Sticky notes that grow into pages') },
-    sub: 'Quick Capture, reminders and pads on your Mac desktop. Free.', url: 'munyala.pro/stickypeels' },
   { cls: 'btw', href: 'https://munyala.pro', qr: 'site',
     title: el => { el.setText('Btw,') }, // CSS sets it lowercase
     sub: 'I build backends, data and AI. Hire me.', url: 'munyala.pro' },

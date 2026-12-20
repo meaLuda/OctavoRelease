@@ -65,7 +65,7 @@ In Obsidian, go to **Settings → Community plugins → Browse**, search for **O
 
 ## Moving from PDF++ or Annotator
 
-- **PDF++ links keep working.** `[[book.pdf#page=12&selection=…&color=…]]` and region embeds (`#page=…&rect=…`) open in Octavo at the same place, and highlights are drawn back onto the page.
+- **PDF++ links keep working.** `[[book.pdf#page=12&selection=4,0,6,12&color=yellow]]` and region embeds (`![[book.pdf#page=3&rect=40,500,300,640]]`) open in Octavo at the same place, and highlights are drawn back onto the page.
 - **Annotator highlights** come across with *Import highlights → Annotator* (colours and comments included).
 - **Make Octavo your PDF viewer:** Settings → Octavo Reader → Library → "Open PDFs in Octavo". Your PDF files are never modified.
 - **What differs:** Octavo stores highlights in the book's Markdown note (one callout per highlight) instead of inside the PDF, and adds a library, read aloud, phone layouts and EPUB in the same reader.
@@ -100,11 +100,11 @@ The reader is free and works fully offline. **Octavo Pro** is an optional paid p
 
 ## More from the developer
 
-![Octavo Cloud, LightningPDF and munyala.pro](https://raw.githubusercontent.com/meaLuda/OctavoRelease/main/assets/more-from-the-developer.webp)
+**[StickyPeels](https://munyala.pro/stickypeels?utm_source=macnative.io)**, a free Mac app: sticky notes on your desktop that grow into pages, with Quick Capture, reminders and pads.
+
+![StickyPeels, Octavo Pro, LightningPDF and munyala.pro](https://raw.githubusercontent.com/meaLuda/OctavoRelease/main/assets/developer-tickets.webp)
 
 [Octavo Pro](https://octavo.devformat.tools/#pricing) · [LightningPDF](https://lightningpdf.dev), an HTML to PDF API · [munyala.pro](https://munyala.pro): I build backends, data platforms and AI.
-
-[StickyPeels](https://munyala.pro/stickypeels), a free Mac app: sticky notes on your desktop that grow into pages.
 
 ## Disclosures
 
@@ -118,7 +118,7 @@ The reader is free and works fully offline. **Octavo Pro** is an optional paid p
 
   Nothing is sent in the background.
 - **No telemetry.** Octavo collects no usage data.
-- **One static ad, in Octavo's settings only.** The bottom of Octavo's settings tab shows these links with QR codes: Octavo Pro, LightningPDF (the developer's PDF API), StickyPeels (the developer's sticky notes app, shown only on Macs) and the developer's site. They are bundled in the plugin: nothing is loaded from the internet, clicks are not tracked, and no ads appear anywhere else.
+- **One static ad, in Octavo's settings only.** The bottom of Octavo's settings tab shows these links with QR codes: StickyPeels (the developer's sticky notes app, shown only on Macs), Octavo Pro, LightningPDF (the developer's PDF API) and the developer's site. They are bundled in the plugin: nothing is loaded from the internet, Octavo records nothing about clicks, and no ads appear anywhere else. The StickyPeels link and its QR code carry a `utm_source` tag, so the StickyPeels site can count the visits that come from it.
 - **Local storage.** Covers, tables of contents and book caches are kept in Obsidian's per-device browser storage (IndexedDB) and are never synced. Your highlights, notes and progress are plain files in your vault.
 - **Files outside the vault.** Octavo does not read or write files outside your vault.
 - **Why it lists vault files.** The library finds your books by listing the vault's EPUB and PDF files, and links highlights to notes. File contents are only read for books you open.

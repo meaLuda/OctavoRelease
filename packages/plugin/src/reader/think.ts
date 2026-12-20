@@ -32,3 +32,10 @@ export const thinkTitle = (m: ThinkMethod): string => `${m.name}: ${m.hint.charA
 export function thinkBlock(m: ThinkMethod, highlightId: string, answers: string[] = [], questions: string[] = m.questions): Omit<ThinkBlock, 'lines'> {
   return { for: highlightId, method: m.id, title: thinkTitle(m), about: m.url, questions: questions.map((q, i) => ({ q, a: answers[i] ?? '' })) }
 }
+
+/** What a highlight takes with it when removed, as the question Octavo asks first; null when nothing would be lost. */
+export function removeHighlightWarning(a: { answered: boolean; permanent: boolean }): string | null {
+  const what = [a.answered ? 'your Think with answers' : '', a.permanent ? 'the link to its permanent note' : ''].filter(Boolean).join(' and ')
+  if (!what) return null
+  return `${what.charAt(0).toUpperCase()}${what.slice(1)} will be removed from the book note too.${a.permanent ? ' The permanent note itself stays.' : ''}`
+}

@@ -115,11 +115,11 @@ export const BYO_PROMPTS = {
     `Return JSON only: {"questions":["question"]}.\n\nChapter text:\n"""${i.text.slice(0, INPUT_CAPS.questions)}"""`,
   think: (i: ThinkInput) =>
     `You are a thinking partner for a passage the reader chose${i.bookTitle ? ` from "${i.bookTitle}"` : ''}. Ask one open question at a time. ` +
-    `When the reader has answered, first say briefly what their answer gets right, then ask your next question. Never answer your own question and never lecture.` +
+    `When the reader has answered, first tell them in a sentence what is right in it, speaking to them as you (for example: You are right that…), then ask your next question. Never answer your own question and never lecture.` +
     `${i.method ? ` Shape your questions by this thinking method: ${i.method}.` : ''} Return JSON only: {"reply":"what you say","done":false}.\n\n` +
     `Passage:\n"""${i.passage.slice(0, THINK_PASSAGE)}"""\n\n` +
     (i.history.length ? `The conversation so far:\n${i.history.map(h => `You asked: ${h.q}\nThe reader answered: ${h.a}`).join('\n\n')}\n\n` : '') +
-    (i.history.length ? 'Say what their last answer gets right, then ask your next question.' : 'Ask your first question.'),
+    (i.history.length ? 'Tell the reader what is right in their last answer, speaking to them as you, then ask your next question.' : 'Ask your first question.'),
   flashcards: (i: FlashcardsInput) =>
     `Make study flashcards from these highlights${i.bookTitle ? ` from "${i.bookTitle}"` : ''}. Return JSON only, in this shape: {"cards":[{"q":"question","a":"answer"}]}. One to three cards per highlight, at most 40 cards; answers under 25 words.\n\n` +
     budgetHighlights(i.highlights, INPUT_CAPS.flashcards).map((h, n) => `${n + 1}. ${h.text}${h.note ? `\n(Reader's note: ${h.note})` : ''}`).join('\n\n'),
@@ -145,7 +145,25 @@ const jsonIn = (raw: string): unknown => {
 export function parseThink(raw: string): { reply: string; done: boolean } {
   const v = jsonIn(raw) as { reply?: unknown; done?: unknown } | undefined
   if (v && typeof v.reply === 'string') return { reply: v.reply.trim(), done: v.done === true }
-  return { reply: raw.replace(/```(?:json)?/gi, '').trim(), done: false }
+  const text = raw.replace(/```(?:json)?/gi, '').trim()
+  // cut off right after opening the JSON (a local model spending its tokens on blank space): no reply
+  if (/^\{\s*("reply"\s*:\s*"?)?$/.test(text)) return { reply: '', done: false }
+  // local models sometimes leave quotes inside the reply unescaped, which breaks the JSON: take the reply anyway
+  const loose = /^\{\s*"reply"\s*:\s*"([\s\S]*)"\s*(?:,?\s*"done"\s*:\s*(true|false)\s*)?\}$/.exec(text)
+  if (loose) return { reply: loose[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').trim(), done: loose[2] === 'true' }
+  return { reply: text, done: false }
+}
+
+/**
+ * One Think with turn on your own AI (`ask` sends the prompt). A reply that comes back empty, as a local model
+ * sometimes does, is asked for once more; empty twice is an error the panel shows, never raw JSON.
+ */
+export async function thinkTurnOwn(ask: () => Promise<string>): Promise<{ reply: string; done: boolean }> {
+  for (let i = 0; i < 2; i++) {
+    const r = parseThink(await ask())
+    if (r.reply) return r
+  }
+  throw new Error('The AI gave no answer. Please try again.')
 }
 
 /** Questions from a model answer: JSON (a list or {questions}) or numbered lines; repeated and 25-word-plus ones dropped. */

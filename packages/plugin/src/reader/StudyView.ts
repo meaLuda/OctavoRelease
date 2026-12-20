@@ -1,6 +1,6 @@
 import { ItemView, Notice, TFile, WorkspaceLeaf, moment, setIcon } from 'obsidian'
 import type OctavoPlugin from '../main'
-import { parseStudy, recallLine, studyState, upsertStudy, type StudyRow } from './study'
+import { PLAIN_QUESTION, parseStudy, recallLine, studyState, upsertStudy, type StudyRow } from './study'
 import { proBadge } from '../cloud/proUi'
 import { cardLine } from '../ai/hosted'
 import { titleKey } from '../library/follow'
@@ -78,7 +78,7 @@ export class StudyView extends ItemView {
       setIcon(row.createSpan({ cls: 'octavo-chk-m is-q' }), 'help-circle')
       const t = row.createDiv()
       t.createDiv({ text: q.text })
-      t.createDiv({ cls: 'octavo-chk-s', text: q.source === 'title' ? 'From the chapter title · no AI needed' : q.source === 'ai' ? 'Suggested' : 'Yours' })
+      t.createDiv({ cls: 'octavo-chk-s', text: q.source === 'title' ? (q.text === PLAIN_QUESTION ? 'A question to start with · no AI needed' : 'From the chapter title · no AI needed') : q.source === 'ai' ? 'Suggested' : 'Yours' })
     }
     const f = c.createDiv({ cls: 'octavo-field' })
     f.createEl('label', { text: 'Add a question' })

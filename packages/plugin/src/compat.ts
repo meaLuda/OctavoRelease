@@ -9,18 +9,21 @@ import { destructive } from './platform'
 
 /** Asks before something that can't be undone: Obsidian's own confirmation dialog on 1.13+, Octavo's before that. */
 export function askToConfirm(app: App, heading: string, message: string, yes: string): Promise<boolean> {
-  if (!requireApiVersion('1.13.0')) return new ConfirmModal(app, heading, message, yes).result()
-  return new Promise(resolve => {
-    let chosen = false
-    const m = new ConfirmationModal(app)
-    m.setTitle(heading)
-    m.setContent(message)
-    m.addButton(b => destructive(b).setButtonText(yes).onClick(() => { chosen = true }))
-    m.addCancelButton()
-    const onClose = m.onClose.bind(m)
-    m.onClose = () => { onClose(); resolve(chosen) }
-    m.open()
-  })
+  // written as `if (requireApiVersion(…)) { … }`: the directory's scanner doesn't count an early exit as a guard
+  if (requireApiVersion('1.13.0')) {
+    return new Promise(resolve => {
+      let chosen = false
+      const m = new ConfirmationModal(app)
+      m.setTitle(heading)
+      m.setContent(message)
+      m.addButton(b => destructive(b).setButtonText(yes).onClick(() => { chosen = true }))
+      m.addCancelButton()
+      const onClose = m.onClose.bind(m)
+      m.onClose = () => { onClose(); resolve(chosen) }
+      m.open()
+    })
+  }
+  return new ConfirmModal(app, heading, message, yes).result()
 }
 
 /** A settings section: an Obsidian setting group on 1.11+, a heading row before that. Returns where its settings go. */
@@ -36,12 +39,13 @@ export function settingsSection(containerEl: HTMLElement, heading: string): HTML
  */
 export async function registerRatingType(plugin: Plugin): Promise<void> {
   const p = plugin as Plugin & { registerPropertyType?: (name: string, type: string) => void }
-  if (!requireApiVersion('1.16.0') || typeof p.registerPropertyType !== 'function') return
+  const register = requireApiVersion('1.16.0') ? p.registerPropertyType?.bind(p) : undefined
+  if (!register) return
   let theirs: unknown
   try {
     const types = JSON.parse(await p.app.vault.adapter.read(`${p.app.vault.configDir}/types.json`)) as { types?: Record<string, unknown> }
     theirs = Object.entries(types.types ?? {}).find(([k]) => k.toLowerCase() === 'rating')?.[1]
   } catch { /* no types file yet */ }
   if (theirs && theirs !== 'number') return
-  p.registerPropertyType('rating', 'number')
+  register('rating', 'number')
 }
